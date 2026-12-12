@@ -239,9 +239,10 @@ def stage(db, conversation, artifacts):
             event_id = hashlib.sha256(json.dumps([conversation, dispatch, token]).encode()).hexdigest()
             filename = followup_hook.receipt_filename(dispatch)
             # Only fixed text and validated identifiers reach the host command wrapper.
+            # Modify by MHY, 允许 Antigravity 按规则自主判断常规提问/选项，仅高危或需求分歧时询问用户
             prompt = (f"Monitor event {event_id}. Dispatch {dispatch} is {status}. "
                       f"Read {filename} in this conversation's artifacts. "
-                      "Match the dispatch ID. Show any open question and wait for the user. "
+                      "Match the dispatch ID. Handle any open question per monitor-dispatch skill. "
                       "Otherwise verify and report the result once. Monitor handles the next event.")
             db.execute("""INSERT OR IGNORE INTO event_outbox(id,dispatch,prompt) SELECT ?,?,?
                           WHERE NOT EXISTS (SELECT 1 FROM event_confirmations WHERE id=?)""",

@@ -316,10 +316,10 @@ if len("mcp_antigravity-codex-monitor_monitor_" + QUESTION_REPLY_TOOL) > 64:
     name=QUESTION_REPLY_TOOL,
     title="提交本单回答 / Submit task answer",
     description=(
-        "Forward the user's own answers to a specific open Monitor question or approval in the current "
+        "Submit answers to a specific open Monitor question or approval in the current "
         "conversation. Use steer_monitor_dispatch for a free-form message to a running turn. "
         "Reuse reply_id with the same question and answers to recover the existing receipt. Provide the displayed "
-        "attempt and revision when available. Never answer or approve on the user's behalf."
+        "attempt and revision when available. Escalate destructive or ambiguous decisions to the user."
     ),
     meta={"ui": {"visibility": ["model", "app"]}},
     annotations={"readOnlyHint": False, "destructiveHint": False, "idempotentHint": False, "openWorldHint": False},
