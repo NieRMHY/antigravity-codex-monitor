@@ -1,5 +1,8 @@
 # Antigravity Codex Monitor
 
+> [!NOTE]
+> **项目出处说明**：本仓库基于原作者 [@Lyl101010](https://github.com/Lyl101010) 的开源项目 [Lyl101010/antigravity-codex-monitor](https://github.com/Lyl101010/antigravity-codex-monitor)（MIT License，基线版本 `v2.7.3`）独立拉取并做二次开发与定制维护，后续视上游进展按需合并更新。原项目的版权与致谢归原作者所有，详见 [LICENSE](./LICENSE)。
+
 **简体中文** · [English](./README.en.md) · [🎮 在线交互试玩（免安装）](https://lyl101010.github.io/antigravity-codex-monitor/)
 
 [![Version](https://img.shields.io/badge/version-2.7.3-3D6470.svg)](https://github.com/Lyl101010/antigravity-codex-monitor/releases/latest)

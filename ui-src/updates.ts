@@ -142,7 +142,8 @@ export function wireUpdates(call: Call) {
     document.getElementById('release-title')!.textContent = version ? 'v' + version
       : cli?.has_update ? 'v' + cli.latest : 'Codex CLI';
     const link = document.getElementById('release-link') as HTMLAnchorElement;
-    if (version) link.href = 'https://github.com/Lyl101010/antigravity-codex-monitor/releases/tag/v' + encodeURIComponent(version);
+    // Modify by MHY, 指向自有 GitHub 仓库 Release 页面
+    if (version) link.href = 'https://github.com/NieRMHY/antigravity-codex-monitor/releases/tag/v' + encodeURIComponent(version);
     const highlights = version ? (state.localized_highlights?.[language] ?? state.release_highlights ?? []) : [];
     notes.replaceChildren(...highlights.map(text => {
       const item = document.createElement('li');

@@ -32,7 +32,8 @@ def install_lock(root):
 
 
 NAME = "antigravity-codex-monitor"
-REPO = "Lyl101010/" + NAME
+# Modify by MHY, 默认指向自有 GitHub 仓库，避免面板自动更新误拉上游覆盖二开
+REPO = os.environ.get("ANTIGRAVITY_MONITOR_UPDATE_REPO") or ("NieRMHY/" + NAME)
 LATEST_API = f"https://api.github.com/repos/{REPO}/releases/latest"
 LATEST_METADATA = f"https://github.com/{REPO}/releases/latest/download/monitor-update.json"
 NOTICE_FILE = "major-upgrade.json"

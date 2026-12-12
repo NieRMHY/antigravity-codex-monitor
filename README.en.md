@@ -1,5 +1,8 @@
 # Antigravity Codex Monitor
 
+> [!NOTE]
+> **Upstream Attribution**: This repository is a standalone derivative based on [Lyl101010/antigravity-codex-monitor](https://github.com/Lyl101010/antigravity-codex-monitor) by [@Lyl101010](https://github.com/Lyl101010) (MIT License, baseline `v2.7.3`) for personal customization and further development, with upstream changes selectively merged as needed. Original copyright and credit remain with the upstream author; see [LICENSE](./LICENSE).
+
 [简体中文](./README.md) · **English** · [🎮 Live Interactive Demo (No Install)](https://lyl101010.github.io/antigravity-codex-monitor/?lang=en)
 
 [![Version](https://img.shields.io/badge/version-2.7.3-3D6470.svg)](https://github.com/Lyl101010/antigravity-codex-monitor/releases/latest)
