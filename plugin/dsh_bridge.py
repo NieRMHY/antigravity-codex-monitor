@@ -42,7 +42,7 @@ class QuestionBridge:
                     req.get("session_id") != session or not isinstance(req.get("questions"), list)):
                 continue
             routing.record_question(self.job["conversation"], self.job["id"], qid, attempt_id=attempt,
-                kind="user_input", source="dsh_question", source_event_key="dsh:" + qid,
+                kind="approval" if req.get("approval") is True else "user_input", source="dsh_question", source_event_key="dsh:" + qid,
                 reply_route="dsh_bridge", native_session_id=session, is_blocking=True, payload=req)
             self.forms[qid] = req["questions"]
             self.question_texts.update(str(q.get("question") or q.get("title") or "").strip() for q in req["questions"])

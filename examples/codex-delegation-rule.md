@@ -24,8 +24,9 @@ trigger: always_on
 ## 2. 派单、续跑与交互纪律
 
 - 每次派单写清具体目标、允许修改的文件范围或项目根目录、以及可观测的验收命令。查看代码与方案评审用 `mode="read-only"`，修改文件用项目配置的 `mode="write"`。
-- 通过 `open_codex_monitor` 传入当前对话 ID（`conversation_id`）和唯一 `dispatch_id`。新对话首次派单时，若只检测到单个执行器则自动启动；Codex 与 DSH 均可用时等待用户在面板选择。
-- 重试同一笔未送达投递时复用原 `dispatch_id`；用户要求再执行一轮（或切换执行器重做）时生成新的 `dispatch_id`。更换后续执行器调用 `set_monitor_executor`。
+- 通过 `open_codex_monitor` 传入当前对话 ID（`conversation_id`）和唯一 `dispatch_id`。普通首单使用唯一可用的执行器或本对话的默认执行器。两者都可用且设置为“询问”时，由用户在面板选择。
+- 用户明确要求切换时，先调用 `set_monitor_executor`。本对话已设定默认执行器时，首单前也可以切换。切换失败就停止并说明原因，禁止继续按默认执行器提交。已有待选任务时，等待用户在面板确认。
+- 重试同一笔未送达投递时复用原 `dispatch_id`。用户要求再执行一轮（或切换执行器重做）时生成新的 `dispatch_id`。
 - 回复最近一笔已结束派单时，使用 `continue_monitor_dispatch` 传入 `parent_dispatch_id`、当前对话 ID、新的子单 ID 与回复内容（沿用原执行器、原原生会话和原工作目录）。回执中的 `native_session_id` 与 `resume_session_id` 标识确认后的原生会话（含 DSH 迁移后的新 ID）。
 - 执行器中途提出需要用户确认的问题或选项时，决策权始终归用户本人；面板或官方 Hook 提醒后，由用户在面板直接回复或按用户明确答复通过 `reply_to_monitor_question` 提交。若用户已在面板提交回复，按 Hook 通知中的子单编号和回执文件继续跟进，不重复提交。
 

@@ -14,13 +14,20 @@
 .conversation-row .task-tick:empty { display: none; }
 .task-section .conversation-more { right: 4px; bottom: 50%; transform: translateY(50%); width: 27px; height: 32px; }
 #conversation-menu {
-  position: fixed; z-index: 30; width: max-content; max-width: calc(100vw - 16px); padding: 4px;
-  border: 1px solid var(--border); border-radius: 11px; background: var(--surface);
+  position: fixed; z-index: 30; width: max-content; min-width: min(182px, calc(100vw - 16px)); max-width: calc(100vw - 16px);
+  max-height: calc(100vh - 16px); overflow-y: auto; overscroll-behavior: contain; padding: 5px;
+  border: 1px solid var(--border); border-radius: 13px; background: var(--surface);
   box-shadow: 0 7px 23px #15130f22, 0 2px 4px #15130f0c;
 }
-#conversation-menu button { width: 100%; display: flex; gap: 9px; align-items: center; padding: 7px 10px; cursor: pointer;
-  color: var(--crimson); background: transparent; border: 0; border-radius: 7px; font: 500 12px/1.5 var(--sans); }
-#conversation-menu button:enabled:hover { background: var(--crimson-soft); }
+#conversation-menu [role="separator"] { height: 1px; margin: 4px 7px; background: var(--border); }
+#conversation-menu button[hidden], #conversation-menu [role="separator"][hidden] { display: none; }
+#conversation-menu button { width: 100%; min-height: 36px; display: flex; gap: 9px; align-items: center; padding: 7px 10px; cursor: pointer;
+  color: var(--ink); background: transparent; border: 0; border-radius: 9px; font: 13px/1.4 var(--sans); }
+#conversation-menu :is([data-copy-session],[data-export-session]) svg { color: var(--ink-2); }
+#conversation-menu :is([data-menu-delete],[data-menu-stop]) { color: var(--crimson); }
+@media (pointer: coarse) { #conversation-menu button { min-height: 44px; } }
+#conversation-menu button:enabled:hover { background: var(--surface-warm); }
+#conversation-menu :is([data-menu-delete],[data-menu-stop]):enabled:hover { background: var(--crimson-soft); }
 #conversation-menu button:disabled { color: var(--ink-2); opacity: .55; cursor: default; }
 #conversation-menu [data-stop-error] { max-width: 230px; margin: 4px 10px; color: var(--crimson); font-size: 12px; }
 #conversation-menu svg { width: 15px; height: 15px; }

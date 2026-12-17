@@ -2,6 +2,9 @@ import {
   App,
   applyDocumentTheme,
 } from '@modelcontextprotocol/ext-apps';
+import { bindPicker, positionPicker, togglePicker } from './picker';
+import { wireDeckSize } from './deck-size';
+import { wireTaskTools, goalTools, type DshOptions, type Goal } from './task-tools';
 import { bindShell, language, tr, type Language } from './language';
 import { wireConversationMenu, type DeleteReply, type StopTarget } from './conversation-menu';
 import { wireUpdates, type UpdateAction, type UpdateState } from './updates';
@@ -10,6 +13,7 @@ import { diffRows, highlightCode, highlightCommand, renderCommandOutput } from '
 
 type Executor = 'codex' | 'dsh';
 type CodexSpeed = 'inherit' | 'standard' | 'fast';
+type WorkspaceMode = 'auto' | 'in-place' | 'worktree';
 type Availability = Record<Executor, { available: boolean; label?: string; reason?: string; version?: string }>;
 type FileSummary = { path: string; kind: string; move_path?: string };
 type DiffChange = FileSummary & { diff: string };
@@ -77,6 +81,19 @@ type Turn = {
   files: FileSummary[];
   cmd_count: number;
   tokens: TokenStats | null;
+  native_session_id?: string;
+  goal?: Goal;
+  goal_attempt?: string;
+  compact_action?: {state: 'idle' | 'queued' | 'running' | 'completed' | 'failed'; turn_id: string; error?: string};
+  dsh_context?: {used?:number; window?:number; updated_ms?:number; compactions?:number; compacting?:boolean; estimated?:boolean};
+  omitted_dsh_external?:number;
+  dsh_external?: Array<{seq:number;prompt:string;reply:string;status:string}>;
+  dsh_permission?:string;
+  dsh_agent?:string;
+  dsh_delivery?:string;
+  dsh_observed?:{status:string;reply:string};
+  transport_kind?:string;
+  codex_context?: {used?: number; window?: number; updated_ms?: number; compacting?: boolean; compactions?: number};
 };
 type Session = {
   history_preview?: boolean;
@@ -101,6 +118,7 @@ type Session = {
   turns: Turn[];
 };
 type DashboardState = {
+  history_queued?: number;
   supports_history_previews?: boolean;
   new_chat_defaults?: boolean;
   language?: Language;
@@ -123,6 +141,17 @@ type DashboardState = {
   model_policy_managed?: boolean;
   next_codex_effort?: string | null;
   default_codex_model?: string | null;
+  default_executor?: 'ask' | Executor;
+  workspace_mode?: WorkspaceMode;
+  default_workspace_mode?: WorkspaceMode;
+  dsh_defaults?: DshOptions;
+  dsh_options?: DshOptions;
+  global_defaults?: {
+    default_executor: 'ask' | Executor;
+    workspace_mode: WorkspaceMode;
+    codex: { policy: 'inherit_only' | 'allow_override'; model: string | null; effort: string | null; speed: CodexSpeed };
+    dsh: { policy: 'inherit_only' | 'allow_override'; model: string | null; effort: string | null; allow_subagents: boolean };
+  };
   pending_choice?: { dispatch_id: string; prompt: string; followup_mode?: FollowupMode; cwd?: string; mode?: string; effort?: string; requested_codex_model?: string | null; codex_speed?: CodexSpeed | null } | null;
   executors?: Availability;
   generated_at?: string;
@@ -140,7 +169,7 @@ export type { DashboardState, Turn, Session, Executor, CodexSpeed };
 const isWebMode = window.parent === window;
 let demoMode = false;
 
-const newApp = () => new App({ name: 'Codex Monitor', version: '2.7.3' }, {});
+const newApp = () => new App({ name: 'Codex Monitor', version: '2.8.5' }, {});
 let app = isWebMode ? null : newApp();
 let releasePanel: ReturnType<typeof wireUpdates> | undefined;
 
@@ -173,6 +202,7 @@ let connecting = false;
 let retryAfter = 0;
 let retryDelay = 500;
 let allHistory = isWebMode;
+let syncHistoryScopes = () => {};
 let refreshExecutors = false;
 let searchTimer = 0;
 type EventPage = { start: number; end: number; events: TurnEvent[] };
@@ -263,6 +293,7 @@ function executorLabel(executor?: Executor): string {
 
 let lastSessionTurnKey = '';
 let lastRenderedSid: string | null = null;
+let syncFollowup: ReturnType<typeof wireFollowupHint>;
 function followupLabel(mode?: FollowupMode): string {
   if (mode === 'event') return tr("事件通知");
   if (mode === 'timer') return tr("定时跟进");
@@ -274,6 +305,7 @@ let feedUpdateDeferred = false;
 const taskScrollPositions = new Map<string, number>();
 const taskLogDetails = new Map<string, {open: string[]; inner: Map<string, number>}>();
 let deckExpanded = false;
+let deckFolded: boolean | undefined;
 
 function cardId(s: Session): string {
   return s.dispatch_ids?.[0] || s.session_id;
@@ -943,6 +975,137 @@ function fmtCompactTok(n: number): string {
   return String(n);
 }
 
+type CompactOperation = 'start' | 'queue' | 'cancel';
+const compactPending = new Set<string>();
+let confirmCompact = '';
+let compactError = '';
+
+async function requestCompact(turn: Turn, operation: CompactOperation, key: string): Promise<void> {
+  if (!turn.compact_action || compactPending.has(key)) return;
+  compactPending.add(key);
+  confirmCompact = compactError = '';
+  const args = {dispatch_id:turn.dispatch_id, conversation_id:turn.conversation_id,
+    session_id:turn.native_session_id, turn_id:turn.compact_action.turn_id, action:operation};
+  renderContext(turn, turn.executor || 'codex');
+  try {
+    let result: {state?:string; error?:string} | undefined;
+    if (isWebMode) {
+      const response = await fetch('/api/dispatch/compact', {method:'POST',
+        headers:{'Content-Type':'application/json', 'X-Monitor-Action':'compact'}, body:JSON.stringify({...args,executor:turn.executor})});
+      result = await response.json();
+    } else if (app && connected) {
+      const reply = await app.callServerTool({name:turn.executor==='dsh'?'compact_dsh_context':'compact_codex_context', arguments:args});
+      result = reply.structuredContent as typeof result;
+    }
+    if (!result?.state || result.error) throw Error(result?.error || tr("请重新加载 Monitor MCP 后重试"));
+    if (turn.compact_action && ['queued','running','idle'].includes(result.state)) {
+      turn.compact_action.state = result.state as 'queued' | 'running' | 'idle';
+      turn.compact_action.error = '';
+    }
+  } catch (error) {
+    if (document.getElementById('codex-context')?.dataset.turn === key) {
+      compactError = error instanceof Error ? error.message : tr("压缩请求失败，请重试");
+    }
+  } finally {
+    compactPending.delete(key);
+    lastFingerprint = '';
+    quietPolls = 0;
+    render();
+    void pollNow();
+  }
+}
+
+function renderContext(turn?: Turn, executor?: Executor): void {
+  const bar = document.getElementById('codex-context') as HTMLDetailsElement | null;
+  if (!bar) return;
+  const dsh = executor==='dsh';
+  const context = dsh ? turn?.dsh_context : executor === 'codex' ? turn?.codex_context : undefined;
+  const {used, window: limit, updated_ms, compactions = 0} = context || {};
+  const action = ((dsh && !!turn?.dsh_delivery) || executor === 'codex') && turn?.dispatch_id && turn.native_session_id && turn.conversation_id
+    && (!hostConversation || turn.conversation_id === hostConversation) && !demoMode ? turn.compact_action : undefined;
+  const running = turn?.status === 'running' || !!turn?.worker_running;
+  const compacting = action?.state === 'running' || (context?.compacting && running);
+  const queued = action?.state === 'queued';
+  const canCompact = !!action && !compacting && action.state !== 'completed' && (queued || running || turn?.can_continue);
+  const measured = !compacting && typeof used === 'number' && Number.isSafeInteger(used) && used >= 0
+    && typeof limit === 'number' && Number.isSafeInteger(limit) && limit > 0;
+  bar.hidden = !(dsh && typeof used==="number") && !measured && !compacting && !compactions && !canCompact;
+  const key = bar.hidden ? '' : JSON.stringify([turn?.dispatch_id || turn?.turn_id, action?.turn_id]);
+  if (bar.dataset.turn !== key) {
+    bar.open = false;
+    bar.dataset.turn = key;
+    confirmCompact = compactError = '';
+    delete bar.dataset.revision;
+  }
+  if (bar.hidden || !turn) return;
+  const operation: CompactOperation = queued ? 'cancel' : running ? 'queue' : 'start';
+  const busy = compactPending.has(key);
+  if (!canCompact || confirmCompact !== key + operation) confirmCompact = '';
+  const confirming = !!confirmCompact;
+  const revision = JSON.stringify([language, used, limit, updated_ms, compacting, compactions, action, canCompact,
+    operation, busy, confirming, compactError]);
+  if (bar.dataset.revision === revision) return;
+  bar.dataset.revision = revision;
+  const percent = measured ? Math.min(100, 100 * used / limit) : 0;
+  const high = percent >= 85;
+  const warn = percent >= 70;
+  bar.dataset.tone = high ? 'high' : warn ? 'warn' : 'normal';
+  bar.querySelector('.ctx-label')!.textContent = tr("上下文");
+  bar.querySelector('summary')!.title = dsh ? tr('使用 DSH 上报的上下文估算。') : tr("按 Codex 最新上报的用量估算。达到 70% 和 85% 时提醒，自动压缩时机由 Codex 决定。");
+  bar.querySelector('strong')!.textContent = compacting ? tr("正在压缩…") :
+    measured ? Number(percent.toFixed(1)) + '%' : dsh && typeof used==='number'? used.toLocaleString()+' tokens' : compactions ? tr("已压缩") : tr("待上报");
+  const meter = bar.querySelector('meter')!;
+  meter.hidden = !measured;
+  meter.value = percent;
+  bar.querySelector('.ctx-hint')!.textContent = compacting ? '' : queued ? tr("已排队") :
+    action?.state === 'failed' ? tr("压缩失败") : high ? tr("建议压缩") : warn ? tr("留意余量") :
+    compactions && measured ? tr("已压缩 {0} 次", compactions) : '';
+  const counts = measured ? [
+    tr("已用 {0}", used.toLocaleString('en-US')), tr("剩余 {0}", Math.max(0, limit - used).toLocaleString('en-US')),
+    tr("上限 {0} tokens", limit.toLocaleString('en-US')),
+  ] : [];
+  bar.querySelector('.ctx-counts')!.innerHTML = counts.map(label => '<span>' + esc(label) + '</span>').join('');
+  const meta: string[] = [];
+  if (dsh && turn.dsh_context?.estimated && measured) meta.push('≈ '+used.toLocaleString()+' / '+limit.toLocaleString());
+  if (compactions) meta.push(tr("本轮压缩 {0} 次", compactions));
+  if (updated_ms && !compacting) meta.push(tr("更新于 {0}", new Date(updated_ms).toLocaleTimeString(
+    language === 'en' ? 'en-US' : 'zh-CN', {hour12:false})));
+  bar.querySelector('.ctx-meta')!.textContent = meta.join(' · ');
+  const info = bar.querySelector<HTMLElement>('.ctx-info')!;
+  const error = compactError || action?.error;
+  info.classList.toggle('ctx-error', !!error && !confirming);
+  info.textContent = confirming ? (running ? tr("本轮正常结束后生成摘要，可能消耗额度。已自动压缩则跳过。") :
+    tr("Codex 将用摘要替换较早的上下文，可能消耗额度。")) :
+    error || (compacting ? tr("Codex 正在整理对话，完成后将更新用量。") :
+    queued ? tr("本轮结束后压缩，不打断当前任务。") :
+    !measured ? (compactions ? tr("等待 Codex 上报压缩后的用量。") : tr("等待 Codex 上报上下文用量。")) :
+    !action && !turn.dispatch_id && !demoMode ? tr("独立会话请在原 Codex 客户端压缩。") :
+    high ? tr("继续同一任务时可以压缩上下文，切换任务时建议新建会话。") : '');
+  if(dsh && (confirming || !error && (compacting || !measured && !queued))) {
+    info.textContent = confirming ? (running ? tr('仅在本轮结束且没有新输入时压缩，可能消耗额度。') : tr('DSH 将压缩较早的对话，可能消耗额度。')) :
+      compacting ? tr('DSH 正在整理对话，完成后将更新用量。') : tr('等待 DSH 上报上下文用量。');
+  }
+  const btn = bar.querySelector<HTMLButtonElement>('#ctx-compact')!;
+  const dismiss = bar.querySelector<HTMLButtonElement>('#ctx-dismiss')!;
+  dismiss.hidden = !confirming;
+  btn.hidden = !canCompact;
+  btn.disabled = busy;
+  btn.classList.toggle('confirm', confirming);
+  btn.textContent = busy ? tr("提交中…") : queued ? tr("取消排队") : confirming ?
+    (running ? tr("确认排队") : tr("确认压缩")) : tr("手动压缩");
+  const reset = () => { confirmCompact = ''; renderContext(turn, executor); };
+  dismiss.onclick = () => { reset(); btn.focus(); };
+  bar.ontoggle = () => { if (!bar.open && confirmCompact) reset(); };
+  btn.onclick = () => {
+    if (!bar.open || bar.dataset.turn !== key || busy || !canCompact) return;
+    if (queued || confirming) void requestCompact(turn, operation, key);
+    else {
+      confirmCompact = key + operation;
+      renderContext(turn, executor);
+    }
+  };
+}
+
 function usageSummary(tokens: TokenStats): string {
   const percent = typeof tokens.input === 'number' && tokens.input > 0 && typeof tokens.cached === 'number'
     ? tr(" · 缓存 ") + Math.round(tokens.cached / tokens.input * 100) + '%' : '';
@@ -1101,8 +1264,10 @@ function syncRouteUi(executor?: Executor, status?: string, multitask = false): v
   }
   const showModels = bound && (!modelActions || modelActions.hidden)
     && available.includes(toolbarModelExecutor) && !!settingsFor(toolbarModelExecutor).policy;
-  control.hidden = !showRoute && !showModels;
-  control.classList.toggle('model-only', !showRoute && showModels);
+  const showWorkspace = bound && !!state.conversation_id && !!state.workspace_mode;
+  control.hidden = !showRoute && !showModels && !showWorkspace;
+  control.classList.toggle('model-only', !showRoute && (showModels || showWorkspace));
+  syncWorkspace(showWorkspace);
   const showCodexSpeed = showRoute && route === 'codex';
   document.getElementById('route-fast')!.hidden = !showCodexSpeed;
   const effortButton = document.getElementById('choice-effort') as HTMLButtonElement | null;
@@ -1121,6 +1286,10 @@ function syncRouteUi(executor?: Executor, status?: string, multitask = false): v
   if (document.getElementById('model-settings-btn')) {
     syncModelSettings(showModels);
   }
+  for (const entry of document.querySelectorAll<HTMLElement>('#defaults-btn, [data-target="defaults-btn"]')) {
+    entry.hidden = !app || !state.global_defaults;
+  }
+  syncDefaultsDialog();
   const fast = pending?.codex_speed || state.next_codex_speed || 'inherit';
   const speedGroup = document.getElementById('choice-speed');
   if (speedGroup && pending) {
@@ -1144,19 +1313,14 @@ function syncRouteUi(executor?: Executor, status?: string, multitask = false): v
     btn.title = `Codex Fast · ${unknown ? tr("待确认") : enabled ? tr("开") : tr("关")}${tr('（{0}）', speedDescription)}`;
   });
   document.querySelectorAll<HTMLButtonElement>('[data-reset-speed]').forEach((btn) => {
-    btn.hidden = fast === 'inherit';
-    btn.disabled = choiceBusy;
+    btn.hidden = !showCodexSpeed || fast === 'inherit';
+    btn.disabled = choiceBusy || !bound || state.executors?.codex.available === false;
   });
   const toolbarFast = control.querySelector?.<HTMLButtonElement>('#route-fast [data-fast]');
   if (toolbarFast) {
     toolbarFast.dataset.source = fast;
     toolbarFast.title = unknown ? tr("跟随项目配置，当前速度待确认。点击开启 Fast。") : speedHint(fast, enabled);
     toolbarFast.setAttribute('aria-label', toolbarFast.title);
-  }
-  const menuReset = document.getElementById('menu-reset') as HTMLButtonElement | null;
-  if (menuReset) {
-    menuReset.hidden = !showCodexSpeed || fast === 'inherit';
-    menuReset.disabled = choiceBusy || !bound || state.executors?.codex.available === false;
   }
   const hideAccess = !app || state.write_sandbox !== 'full-access';
   const fullAccess = document.getElementById('full-access-note');
@@ -1176,7 +1340,12 @@ function syncRouteUi(executor?: Executor, status?: string, multitask = false): v
   const choiceFollowup = document.getElementById('choice-followup');
   if (choiceFollowup) choiceFollowup.textContent = pending?.followup_mode ? tr("本单跟进 · {0}", followupLabel(pending.followup_mode)) : '';
   const workspaceHint = document.getElementById('choice-worktree');
-  if (workspaceHint) workspaceHint.hidden = pending?.mode !== 'write';
+  if (workspaceHint) {
+    workspaceHint.hidden = pending?.mode !== 'write';
+    workspaceHint.textContent = state.workspace_mode === 'in-place' ? tr("此对话会直接修改 Git 项目中的文件。")
+      : state.workspace_mode === 'auto' ? tr("智能决定会在项目空闲时原地编辑，并发写入时使用 Worktree。")
+      : tr("Git 写任务默认使用隔离的工作副本。");
+  }
   document.querySelectorAll<HTMLButtonElement>('[data-route-pick], [data-pick]').forEach((btn) => {
     const key = (btn.dataset.pick || btn.dataset.routePick) as Executor;
     const info = state.executors?.[key];
@@ -1194,6 +1363,8 @@ function syncRouteUi(executor?: Executor, status?: string, multitask = false): v
   const reason = missing.length === 2 ? missing.map(e => e.reason).filter(Boolean).join(' · ') : '';
   const detect = document.getElementById('menu-detect');
   if (detect) detect.hidden = !bound || demoMode;
+  const exportChat = document.getElementById('menu-export-all');
+  if (exportChat) exportChat.hidden = !bound || demoMode || !state.conversation_id;
   const progress = sendingTo ? tr("正在派给 {0}…", executorLabel(sendingTo)) : verifying ? tr("正在确认待派任务…") : choiceBusy ? tr("正在保存…") : choiceError;
   const message = [progress, reason].filter(Boolean).join(' · ');
   document.getElementById('choice-notice')!.textContent = message;
@@ -1260,11 +1431,14 @@ async function confirmDispatch(executor: Executor): Promise<void> {
   }
 }
 
-async function submitSetting(name: string, args: Record<string, unknown>): Promise<boolean> {
+async function submitSetting(name: string, args: Record<string, unknown>, saved?: (result: DashboardState) => void): Promise<boolean> {
   if (demoMode) {
     switch (name) {
       case 'set_monitor_executor':
         state.route_executor = args.executor as Executor;
+        break;
+      case 'save_workspace_mode':
+        state.workspace_mode = args.workspace_mode as WorkspaceMode;
         break;
       case 'set_codex_dispatch_speed':
         state.next_codex_speed = args.speed as CodexSpeed;
@@ -1275,28 +1449,30 @@ async function submitSetting(name: string, args: Record<string, unknown>): Promi
     render();
     return true;
   }
-  const defaults = name === 'save_new_chat_models';
-  if (!app || choiceBusy || (defaults ? !state.new_chat_defaults : !state.conversation_id)) return false;
+  const defaults = name === 'save_new_chat_models' || name === 'save_global_defaults';
+  if (!app || choiceBusy || (!defaults && !state.conversation_id)) return false;
   const conversation = state.conversation_id;
   const epoch = ++stateEpoch;
   const request = ++settingRequest;
-  const modelSetting = defaults || name === 'save_codex_model_settings' || name === 'save_dsh_model_settings';
+  const modelSetting = defaults || name === 'save_codex_model_settings' || name === 'save_dsh_model_settings' || name === 'save_workspace_mode';
   if (name === 'set_monitor_executor') switchingRoute = {conversation, executor: args.executor as Executor};
   if (modelSetting) modelError = '';
   choiceBusy = true;
   choiceError = '';
   render();
   try {
-    const res = await app.callServerTool({
-      name, arguments: defaults ? args : { ...args, conversation_id: conversation, ...(conversation === hostConversation && hostCatalogCwd ? {cwd: hostCatalogCwd} : {}) },
-    });
+    const callArgs = { ...args, ...(conversation ? {conversation_id: conversation} : {}),
+      ...(conversation && conversation === hostConversation && hostCatalogCwd ? {cwd: hostCatalogCwd} : {}) };
+    const res = await app.callServerTool({ name, arguments: callArgs });
     if (request !== settingRequest || conversation !== state.conversation_id) return false;
-    const data = defaults && res.structuredContent?.new_chat_defaults === true
+    const data = defaults && !conversation && res.structuredContent?.new_chat_defaults === true
       ? {...state, ...res.structuredContent} : res.structuredContent;
-    if (res.isError || !isDashboardState(data)) {
-      throw new Error(String((res.structuredContent as {error?: string} | undefined)?.error || tr("保存失败，请重试")));
+    if (res.isError || !isDashboardState(data) || (name === 'save_workspace_mode'
+        && (data.conversation_id !== conversation || data.workspace_mode !== args.workspace_mode))) {
+      throw new Error(String((res.structuredContent as {error?: string} | undefined)?.error || (res.content as any[])?.find(c=>c.type==="text")?.text || tr("保存失败，请重试")));
     }
     if (epoch === stateEpoch) applyIncoming(data);
+    saved?.(data);
     return true;
   } catch (error) {
     if (epoch === stateEpoch || modelSetting && request === settingRequest && conversation === state.conversation_id) {
@@ -1468,7 +1644,7 @@ function questionCards(turn: Turn, owned: boolean): string {
       continue;
     }
     const questions = (q?.questions || []).map((item, i) => {
-      const approval = q?.source === 'codex_approval';
+      const approval = q?.kind === 'approval';
       const title = approval ? approvalQuestion(questionTitle(item), item.approval_label_lines) : questionTitle(item);
       const options = (item.options || []).map((option, j) => `<button type="button" class="question-option"
         data-choice="${j}" aria-pressed="false"><strong>${esc(approval ? tr(option.label) : option.label)}</strong>${option.description ? `<small>${esc(option.description)}</small>` : ''}</button>`).join('');
@@ -1516,14 +1692,17 @@ function renderMultiTaskDeck(cohort: Session[], retainedMeters: Set<string>, now
   document.getElementById('chat-pane')?.classList.toggle('is-multitask', active);
   const deck = document.getElementById('multi-task-deck');
   const list = document.getElementById('multi-deck-list');
-  if (cohort.length < 4) deckExpanded = false;
+  const folded = deckFolded ?? cohort.every(s => s.status === 'completed' && !s.turns.some(t => t.pending_questions?.length));
+  if (!active || folded) deckExpanded = false;
+  if (list) list.hidden = folded;
+  document.getElementById('mt-heading')?.setAttribute('aria-expanded', String(!folded));
   if (deck) {
     deck.hidden = !active;
     deck.classList.toggle('is-deck-expanded', deckExpanded);
   }
   const expand = document.getElementById('mt-expand-btn');
   if (expand) {
-    expand.hidden = cohort.length < 4;
+    expand.hidden = folded || !active;
     expand.setAttribute('aria-expanded', String(deckExpanded));
     expand.textContent = deckExpanded ? tr("收起") : tr("展开全部");
   }
@@ -1541,6 +1720,8 @@ function renderMultiTaskDeck(cohort: Session[], retainedMeters: Set<string>, now
   if (summary) summary.textContent = counts.join(' · ');
 
   const existing = new Map([...list.children].map(el => [(el as HTMLElement).dataset.sid, el as HTMLButtonElement]));
+  const featured = cohort.find(s=>s.status==='running' && s.session_id===selectedSid)
+    || cohort.find(s=>s.status==='running') || cohort[0];
   cohort.forEach((s, index) => {
     const executor = taskExecutor(s);
     const peers = cohort.filter(other => other !== s && taskExecutor(other) === executor);
@@ -1570,7 +1751,7 @@ function renderMultiTaskDeck(cohort: Session[], retainedMeters: Set<string>, now
     const card = existing.get(previousKey) || document.createElement('button');
     existing.delete(previousKey);
     card.type = 'button';
-    card.className = 'mt-card' + (selected ? ' is-selected' : '');
+    card.className = 'mt-card' + (selected ? ' is-selected' : '') + (s===featured?' featured':'');
     card.dataset.sid = s.session_id;
     card.dataset.executor = executor;
     card.dataset.status = s.status;
@@ -1643,6 +1824,12 @@ function openDetail(detail: HTMLDetailsElement) {
   }
 }
 
+function workspaceTag(kind?: string): string {
+  if (kind === 'worktree') return `<span class="ws-tag ws-worktree" title="${tr("本对话的 Git 工作副本")}">Worktree</span>`;
+  if (kind === 'in-place') return `<span class="ws-tag ws-inplace" title="${tr("原地编辑工作目录")}">${tr("原地")}</span>`;
+  return '';
+}
+
 function render(focusedTurn?: Turn, cohort = computeMultiTaskCohort(state.sessions || []), migrated = false): void {
   if (document.hidden || document.documentElement?.dataset?.panelSuspended === 'true') return;
   detailBodies.clear();
@@ -1700,7 +1887,7 @@ function render(focusedTurn?: Turn, cohort = computeMultiTaskCohort(state.sessio
   const sideEl = document.getElementById('side-list');
   const menusKey = (picker || sideEl) && JSON.stringify([language, new Date().toDateString(), selectedSid, state.history_session_ids,
     [...userToggledGroups], list.map(s => [s.session_id, s.project_key, s.project, s.project_root, s.cwd,
-      s.executor, s.direction, s.status, taskTitle(s), s.turns.length, s.turns[0]?.started_ms,
+      s.executor, s.direction, s.status, taskTitle(s), s.turns.length, s.turns[0]?.started_ms, s.turns.at(-1)?.workspace_kind,
       s.turns.length ? turnModel(s.turns[s.turns.length - 1]) : s.model, !!s.dispatch_ids?.length, waitingBadge(s)]),
     list.length === sessions.length ? [] : sessions.map(s => [s.session_id, s.project_key || s.cwd || s.project, taskTitle(s), s.turns[0]?.started_ms])]);
   const menusChanged = !!menusKey && menusKey !== previousMenusKey;
@@ -1710,15 +1897,16 @@ function render(focusedTurn?: Turn, cohort = computeMultiTaskCohort(state.sessio
   if (menusChanged && picker) {
     const active = list.find(s => s.session_id === selectedSid);
     const avatar = (s: Session) => s.executor === 'dsh' ? MINI_DSH_SVG : MINI_OPENAI_SVG;
+    const sessionWsTag = (s: Session) => workspaceTag(s.turns.at(-1)?.workspace_kind);
     const trigger = document.getElementById('task-trigger')!;
-    trigger.innerHTML = active ? `${avatar(active)}<span class="task-trigger-title">${esc(taskTitle(active))}</span>${waitingBadge(active) || `<span class="task-count">${tr("{0}轮", active.turns.length)}</span>`}`
+    trigger.innerHTML = active ? `${avatar(active)}<span class="task-trigger-title">${esc(taskTitle(active))}</span>${sessionWsTag(active)}${waitingBadge(active) || `<span class="task-count">${tr("{0}轮", active.turns.length)}</span>`}`
       : `<span class="task-trigger-title">${tr("暂无历史任务")}</span>`;
     const menu = document.getElementById('task-options')!;
     const html = groups.map((g, i) => `<details class="task-section" data-key="proj:${esc(g.key)}" ${groupOpen(g, i) ? 'open' : ''}>
       <summary class="task-group" aria-label="${esc(g.name)}" title="${esc(g.root)}">${PROJECT_ICONS}<span class="proj-name">${esc(g.name)}</span><span class="proj-count">${g.sessions.length}</span></summary>
       ${g.sessions.map(s => conversationRow(s, 'task-options', `<button type="button" class="task-option" data-sid="${esc(s.session_id)}" aria-current="${s.session_id === selectedSid}" title="${esc(taskTitle(s))}">
         <span class="task-avatar">${avatar(s)}</span><span class="task-copy"><span class="task-title">${esc(taskTitle(s))}</span>
-        <small>${waitingBadge(s) || sessionMeta(s)}</small></span>
+        <small>${sessionWsTag(s)}${waitingBadge(s) || sessionMeta(s)}</small></span>
         <span class="task-tick" aria-hidden="true">${s.session_id === selectedSid ? '✓' : ''}</span></button>`)).join('')}</details>`).join('');
     if (html !== compactListHtml) {
       const previous = document.activeElement as HTMLElement | null;
@@ -1745,13 +1933,14 @@ function render(focusedTurn?: Turn, cohort = computeMultiTaskCohort(state.sessio
               .map((s) => {
                 const firstPrompt = taskTitle(s);
                 const dirIcons = s.direction === 'local_codex' ? `<span class="dir-icons" title="${tr("独立 Codex")}">` + MINI_OPENAI_SVG + '</span>' : `<span class="dir-icons" title="Antigravity → ${executorLabel(s.executor)}">${MINI_GEMINI_SVG}${MINI_ARROW_SVG}${s.executor === 'dsh' ? MINI_DSH_SVG : MINI_OPENAI_SVG}</span>`;
+                const wsTag = workspaceTag(s.turns.at(-1)?.workspace_kind);
                 return conversationRow(s, 'side-list', `
                   <button class="side-item ${s.session_id === selectedSid ? 'active' : ''}" data-executor="${s.executor || 'codex'}" data-sid="${esc(s.session_id)}">
                     <div class="side-item-head">
                       <span class="side-title">${esc(firstPrompt)}</span>
                       <span class="status-dot ${s.status === 'completed' ? 'done' : esc(s.status)}"></span>
                     </div>
-                    <div class="side-meta">${dirIcons}<span class="side-meta-txt">${waitingBadge(s) || sessionMeta(s)}</span></div>
+                    <div class="side-meta">${dirIcons}${wsTag}<span class="side-meta-txt">${waitingBadge(s) || sessionMeta(s)}</span></div>
                   </button>`);
               })
               .join('');
@@ -1798,6 +1987,7 @@ function render(focusedTurn?: Turn, cohort = computeMultiTaskCohort(state.sessio
     return saved;
   };
   if (sess?.history_preview) {
+    renderContext();
     // Selection triggers an immediate full read. Never render a partial log as complete.
     if (lastRenderedSid !== sess.session_id) {
       if (scroller && lastRenderedSid) taskScrollPositions.set(lastRenderedSid, prevScrollTop);
@@ -1828,9 +2018,9 @@ function render(focusedTurn?: Turn, cohort = computeMultiTaskCohort(state.sessio
   const now = displayTime();
   renderMultiTaskDeck(cohort, retainedMeters, now);
 
-  const currentFollowup = document.getElementById('followup-current');
   if (!sess) {
-    if (currentFollowup) currentFollowup.textContent = followupLabel(state.pending_choice?.followup_mode ?? (demoMode ? state.followup_mode : undefined));
+    renderContext();
+    syncFollowup?.(state.pending_choice?.followup_mode ?? (demoMode ? state.followup_mode : undefined));
     for (const key of turnMeters.keys()) if (!retainedMeters.has(key)) turnMeters.delete(key);
     lastRenderedSid = null;
     lastRoundMarkup = [];
@@ -1852,9 +2042,10 @@ function render(focusedTurn?: Turn, cohort = computeMultiTaskCohort(state.sessio
   const latest = sess.turns[sess.turns.length - 1];
   const dispatchId = pinnedTarget?.dispatchId;
   const activeTurn = focusedTurn || (pinned === sess ? findPinnedTurn(sess, dispatchId) : undefined) || latest;
-  if (currentFollowup) currentFollowup.textContent = followupLabel(activeTurn?.followup_mode ?? sess.followup_mode);
+  syncFollowup?.(activeTurn?.followup_mode ?? sess.followup_mode);
   const activeExecutor = activeTurn?.executor || sess.executor || 'codex';
   syncRouteUi(activeExecutor, activeTurn?.status || sess.status, cohort.length >= 2);
+  renderContext(activeTurn, activeExecutor);
   const tok = activeTurn?.tokens;
 
   if (metaEl) {
@@ -2124,9 +2315,13 @@ function render(focusedTurn?: Turn, cohort = computeMultiTaskCohort(state.sessio
         | { kind: 'commentary'; text: string }
         | undefined;
 
+      const parent = received.dispatch_id;
+      const owned = received.conversation_id && (!hostConversation || received.conversation_id === hostConversation);
+      const turnWsTag = workspaceTag(t.workspace_kind);
       const execSpeaker = executorOnRight
         ? `<div class="speaker-line right">
              ${isRun ? `<span class="live-chip">${finishing ? tr("✓ 已完成") : `<span class="pulse-dot"></span>${tr("执行中")}`}</span>` : ''}
+             ${turnWsTag}
              ${execLabel}
              <span class="speaker-name">${executorName}</span>
              <span class="avatar ${executorAvatarCls}" title="${executorName}">${executorAvatar}</span>
@@ -2135,6 +2330,7 @@ function render(focusedTurn?: Turn, cohort = computeMultiTaskCohort(state.sessio
              <span class="avatar ${executorAvatarCls}" title="${executorName}">${executorAvatar}</span>
              <span class="speaker-name">${executorName}</span>
              ${execLabel}
+             ${turnWsTag}
              ${isRun ? `<span class="live-chip">${finishing ? tr("✓ 已完成") : `<span class="pulse-dot"></span>${tr("执行中")}`}</span>` : ''}
            </div>`;
 
@@ -2144,11 +2340,15 @@ function render(focusedTurn?: Turn, cohort = computeMultiTaskCohort(state.sessio
         <div class="msg-row ${executorOnRight ? 'from-right' : 'from-left'}">
           <div class="msg-col ${executorOnRight ? 'exec-right-col' : 'codex-col'}">
             ${execSpeaker}
+            ${received.dsh_delivery==='unknown'?`<div class="dsh-native">${tr('等待确认派单状态')}</div>`:''}
+            ${received.dsh_observed?`<div class="dsh-external"><small>${tr('原生会话')} · ${esc(received.dsh_observed.status)}</small><p>${esc(received.dsh_observed.reply)}</p></div>`:''}
+            ${received.dsh_agent ? `<div class="dsh-native">${esc([received.transport_kind==='dsh_desktop'?tr('DSH 桌面端'):'SDK-Preset',received.dsh_agent,received.dsh_permission].filter(Boolean).join(' · '))}</div>` : ''}
+            ${parent && owned && app && received.goal ? goalTools(received, esc) : ''}
 
             <div class="exec-content ${executorOnRight ? 'exec-align-right' : 'exec-align-left'}">
               ${(received.status === 'running' || received.worker_running) && received.cancel_token && received.dispatch_id ? `<details class="workspace-path" data-key="${esc(cancelKey)}" ${expandedKeys.has(cancelKey) ? 'open' : ''}>
                 <summary>${tr("中止本单")}</summary><button type="button" class="older-events" data-stop-job="${esc(received.dispatch_id)}" data-run="${esc(received.cancel_token)}"${stopState?.pending ? ' disabled' : ''}>${esc(stopState?.message || tr("确认中止这笔 {0} 任务", executorName))}</button></details>` : ''}
-              ${t.workspace_kind === 'worktree' ? `<details class="workspace-path" data-key="${esc(tKey)}:worktree" ${expandedKeys.has(tKey + ':worktree') ? 'open' : ''}><summary>${tr("本对话的 Git 工作副本")}</summary><code>${esc(t.cwd)}</code></details>` : ''}
+              ${t.workspace_kind === 'worktree' ? `<details class="workspace-path" data-key="${esc(tKey)}:worktree" ${expandedKeys.has(tKey + ':worktree') ? 'open' : ''}><summary>${tr("本对话的 Git 工作副本")}</summary><code>${esc(t.cwd)}</code></details>` : t.workspace_kind === 'in-place' ? `<details class="workspace-path" data-key="${esc(tKey)}:inplace" ${expandedKeys.has(tKey + ':inplace') ? 'open' : ''}><summary>${tr("原地编辑工作目录")}</summary><code>${esc(t.cwd)}</code></details>` : ''}
               ${usageDetails(t.tokens, t === latest ? sess.tokens_used : undefined, tKey + ':usage')}
               ${
                 hasSteps
@@ -2181,18 +2381,18 @@ function render(focusedTurn?: Turn, cohort = computeMultiTaskCohort(state.sessio
               }
             </div>
           </div>
-        </div>`;
+        </div>${received.omitted_dsh_external?`<div class="dsh-external"><small>${tr('DSH 桌面端')} · ${received.omitted_dsh_external} ${tr('条消息请在原生会话中查看')}</small></div>`:''}${(received.dsh_external||[]).map(entry=>`<div class="dsh-external"><small>${tr('DSH 桌面端')} · ${entry.status==='running'?tr('执行中'):esc(entry.status)}</small><p>${esc(entry.prompt)}</p><p>${esc(entry.reply)}</p></div>`).join('')}`;
 
-      const parent = received.dispatch_id;
-      const owned = received.conversation_id && (!hostConversation || received.conversation_id === hostConversation);
       const composing = parent && owned && !received.pending_questions?.length && (canContinue(received) ||
         (received === latest && (received.worker_running || received.status === 'running')) || replyDrafts.has(parent));
       return `<div class="round-pair${finishing ? ' finishing-turn' : ''}" data-executor="${executor}"${received.origin ? ` data-origin="${esc(received.origin)}"` : ''}>${agBubble}${codexBubble}
         ${parent && received.conversation_id ? questionCards(received, !!owned) : ''}
-        ${composing ? `<form class="reply-compose" data-parent="${esc(parent)}">
+        ${composing ? `<details class="reply-drawer" data-key="${esc(tKey)}:reply" ${expandedKeys.has(tKey + ':reply') ? 'open' : ''}>
+          <summary><span>${canSteer(received) ? tr("插队补充") : tr("回复并继续")}</span><small></small></summary>
+          <form class="reply-compose" data-parent="${esc(parent)}">
           <textarea rows="2" required data-editor="reply:${esc(parent)}" maxlength="1000000" aria-label="${tr("回复本轮")}" placeholder="${tr("写下给执行器的回复…")}"></textarea>
           <div class="reply-actions"><small></small><button type="submit">${tr("回复并继续")}</button></div>
-          <p role="alert" hidden></p></form>` : ''}</div>`;
+          <p role="alert" hidden></p></form></details>` : ''}</div>`;
     });
 
   for (const key of turnMeters.keys()) if (!retainedMeters.has(key)) turnMeters.delete(key);
@@ -2335,7 +2535,17 @@ function applyIncoming(next: DashboardState, preserveSelection = false): void {
   }
   const conversation = next.conversation_id || '';
   const reset = conversation !== (state.conversation_id || '');
-  if (reset) deckExpanded = false;
+  if (reset) {
+    deckExpanded = false;
+    deckFolded = undefined;
+    // Never carry an open settings dialog to another chat.
+    for (const id of ['model-settings', 'defaults-dialog', 'workspace-dialog','dispatch-tools']) {
+      const dialog = document.getElementById(id) as HTMLDialogElement | null;
+      if (dialog?.open) dialog.close();
+    }
+    defaultsDraft = {};
+    modelError = '';
+  }
   const cohort = computeMultiTaskCohort(sessions, conversation);
   let migrated = false;
   if (!reset) {
@@ -2553,7 +2763,7 @@ function schedulePoll() {
   if (!panelStarted || panelSuspended || paneDisposed) return;
   window.clearTimeout(pollTimer);
   const active = state.pending_choice || choiceChecks.size || state.sessions?.some(s =>
-    s.status === 'running' || s.turns.some(t => t.worker_running || t.status === 'running'));
+    s.status === 'running' || s.turns.some(t => t.worker_running || t.status === 'running' || t.compact_action?.state === 'running'));
   const delay = active || quietPolls < 2 ? 800 : Math.min(4800, quietPolls * 800);
   pollTimer = window.setTimeout(() => { void pollNow(); }, delay);
 }
@@ -2708,6 +2918,7 @@ let translateShell: ReturnType<typeof bindShell>;
 function displayLanguage(next: Language): void {
   if (next === language) return;
   translateShell(next);
+  syncHistoryScopes();
   render();
   applyTheme(document.documentElement.dataset.theme);
   const labelKey = document.documentElement.dataset.syncLabelKey;
@@ -2773,7 +2984,7 @@ function wireOverflowMenu(): void {
   const toggle = document.getElementById('more-btn') as HTMLButtonElement | null;
   const menu = document.getElementById('more-menu');
   if (!toggle || !menu) return;
-  const items = () => Array.from(menu.querySelectorAll<HTMLButtonElement>('button:not([hidden]):not(:disabled)'));
+  const items = () => Array.from(menu.querySelectorAll<HTMLButtonElement>('button:not([hidden]):not(:disabled)')).filter(b => b.getClientRects().length);
   function close(returnFocus = false) {
     menu!.hidden = true;
     toggle!.setAttribute('aria-expanded', 'false');
@@ -2807,10 +3018,8 @@ function wireOverflowMenu(): void {
     if (button.disabled) return;
     if (button.id === 'menu-detect') {
       refreshExecutors = true; lastFingerprint = ''; void pollNow();
-    } else if (button.id === 'menu-reset') {
-      document.getElementById('route-fast')?.querySelector<HTMLButtonElement>('[data-reset-speed]')?.click();
-    } else {
-      document.getElementById(button.dataset.target || '')?.click();
+    } else if (button.dataset.target) {
+      document.getElementById(button.dataset.target)?.click();
     }
   });
   const clickedOutside = (event: Event) => {
@@ -2826,35 +3035,9 @@ function modelOptions(): HTMLButtonElement[] {
   return Array.from(document.getElementById('model-options')!.querySelectorAll<HTMLButtonElement>('[role="option"]'));
 }
 
-function positionModelMenu(trigger: HTMLElement, menu: HTMLElement): void {
-  const anchor = trigger.getBoundingClientRect();
-  const { clientWidth, clientHeight } = document.documentElement;
-  const width = Math.min(clientWidth - 16, menu.id === 'model-options' ? anchor.width : 228);
-  menu.style.width = width + 'px';
-  menu.style.left = Math.max(8, Math.min(anchor.left, clientWidth - width - 8)) + 'px';
-  const below = clientHeight - anchor.bottom - 14;
-  const above = anchor.top - 14;
-  const up = below < Math.min(270, menu.scrollHeight + 2) && above > below;
-  menu.style.maxHeight = Math.max(0, Math.min(270, up ? above : below)) + 'px';
-  menu.style.top = up ? 'auto' : anchor.bottom + 6 + 'px';
-  menu.style.bottom = up ? clientHeight - anchor.top + 6 + 'px' : 'auto';
-}
-
-function toggleModelMenu(trigger: HTMLElement, menu: HTMLElement, open: boolean): void {
-  trigger.setAttribute('aria-expanded', String(open));
-  if (open) {
-    menu.hidden = false;
-    menu.showPopover?.();
-    positionModelMenu(trigger, menu);
-  } else if (!menu.hidden) {
-    menu.hidePopover?.();
-    menu.hidden = true;
-  }
-}
-
 function setModelListOpen(open: boolean, focusIndex?: number): void {
   const trigger = document.getElementById('model-picker-btn')!;
-  toggleModelMenu(trigger, document.getElementById('model-options')!, open);
+  togglePicker(trigger, document.getElementById('model-options')!, open);
   if (focusIndex !== undefined) modelOptions().at(focusIndex)?.focus();
 }
 
@@ -2868,6 +3051,10 @@ type ModelEdits = {policy?: NonNullable<DashboardState['codex_model_policy']>; m
 let modelDraft: ModelEdits = {};
 let toolbarModelExecutor: Executor = 'codex';
 let dialogModelExecutor: Executor = 'codex';
+let dialogGlobalDefaults = false;
+let openModelSettingsFn: ((executor: Executor, pending?: string, empty?: boolean, globalDefaults?: boolean) => void) | null = null;
+type DefaultsDraft = { default_executor?: 'ask' | Executor; workspace_mode?: WorkspaceMode; codex_speed?: CodexSpeed };
+let defaultsDraft: DefaultsDraft = {};
 
 function emptyModelExecutors(): Executor[] {
   if (!app || state.pending_choice) return [];
@@ -2876,7 +3063,15 @@ function emptyModelExecutors(): Executor[] {
   return (['codex', 'dsh'] as const).filter(key => state.executors?.[key].available && settingsFor(key).policy);
 }
 
-function settingsFor(executor: Executor) {
+function settingsFor(executor: Executor, useGlobal = false) {
+  if (useGlobal && state.global_defaults) {
+    const g = state.global_defaults[executor];
+    if (executor === 'dsh') {
+      const dg = state.global_defaults.dsh;
+      return {policy: dg.policy, model: dg.model, effort: dg.effort, allow_subagents: dg.allow_subagents ?? true, managed: false, requested: null};
+    }
+    return {policy: g.policy, model: g.model, effort: g.effort, allow_subagents: true, managed: !!state.model_policy_managed, requested: null};
+  }
   if (executor === 'dsh') return {policy: state.dsh_model_policy, model: state.default_dsh_model,
     effort: state.next_dsh_effort, allow_subagents: state.dsh_allow_subagents ?? true, managed: false, requested: null};
   const requested = state.pending_choice?.requested_codex_model;
@@ -2886,7 +3081,7 @@ function settingsFor(executor: Executor) {
 }
 
 function editedModelSettings() {
-  const saved = settingsFor(dialogModelExecutor);
+  const saved = settingsFor(dialogModelExecutor, dialogGlobalDefaults);
   const policy = saved.managed ? saved.policy : modelDraft.policy ?? saved.policy;
   const input = document.getElementById('model-id') as HTMLInputElement;
   const typing = policy === 'allow_override' && !document.getElementById('model-manual')!.hidden
@@ -2906,7 +3101,7 @@ function editedModelSettings() {
 }
 
 function editModelSettings(changes: ModelEdits): void {
-  const saved = settingsFor(dialogModelExecutor);
+  const saved = settingsFor(dialogModelExecutor, dialogGlobalDefaults);
   Object.assign(modelDraft, changes);
   if (modelDraft.policy === saved.policy) delete modelDraft.policy;
   if (modelDraft.model === (saved.model || '')) delete modelDraft.model;
@@ -2935,19 +3130,21 @@ function syncModelSettings(available: boolean): void {
   document.getElementById('model-entry-effort')!.textContent = effortLabel;
   if (!dialog.open) return;
   const fromChoice = dialog.dataset.pending;
-  const valid = fromChoice ? fromChoice === state.pending_choice?.dispatch_id && state.executors?.[dialogModelExecutor].available
+  const isGlobal = dialogGlobalDefaults || !!state.new_chat_defaults;
+  const valid = dialogGlobalDefaults ? !!state.executors?.[dialogModelExecutor]?.available
+    : fromChoice ? fromChoice === state.pending_choice?.dispatch_id && state.executors?.[dialogModelExecutor].available
     : dialog.dataset.empty === 'true' ? emptyModelExecutors().includes(dialogModelExecutor)
     : available && dialogModelExecutor === toolbarModelExecutor;
   if (!valid || dialog.dataset.conversation !== (state.conversation_id || '')) { dialog.close(); return; }
-  const saved = settingsFor(dialogModelExecutor);
+  const saved = settingsFor(dialogModelExecutor, dialogGlobalDefaults);
   const edit = editedModelSettings();
-  document.getElementById('model-title')!.textContent = state.new_chat_defaults
+  document.getElementById('model-title')!.textContent = isGlobal
     ? tr("新对话的 {0} 默认模型", executorLabel(dialogModelExecutor)) : tr("{0} 模型", executorLabel(dialogModelExecutor));
   document.getElementById('model-preset-label')!.textContent = saved.requested ? tr("本单指定模型") : tr("默认模型");
   for (const id of ['model-preset-label', 'effort-title', 'next-effort', 'dsh-subagent-title']) {
     const field = document.getElementById(id);
     if (field) field.title = saved.requested ? tr("仅本单生效")
-      : state.new_chat_defaults ? tr("新对话的默认模型") : tr("仅当前对话生效");
+      : isGlobal ? tr("新对话的默认模型") : tr("仅当前对话生效");
   }
   const subSection = document.getElementById('dsh-subagent-section');
   const subToggle = document.getElementById('dsh-allow-subagents') as HTMLButtonElement | null;
@@ -3000,7 +3197,7 @@ function syncEffortOptions(): void {
   const enabled = policy === 'allow_override';
   const preset = enabled && model;
   const picker = document.getElementById('model-picker-btn') as HTMLButtonElement;
-  const requested = settingsFor(dialogModelExecutor).requested;
+  const requested = settingsFor(dialogModelExecutor, dialogGlobalDefaults).requested;
   picker.disabled = !!requested || !enabled || choiceBusy || !catalogModels.length;
   picker.setAttribute('aria-disabled', String(picker.disabled));
   document.getElementById('model-picker-value')!.textContent = preset
@@ -3101,7 +3298,7 @@ async function loadModelOptions(dialog: HTMLDialogElement): Promise<void> {
   } catch {
     if (!current()) return;
     status.textContent = tr("模型目录暂不可用");
-    if (!settingsFor(dialogModelExecutor).requested && editedModelSettings().policy === 'allow_override') toggleManualModel(true);
+    if (!settingsFor(dialogModelExecutor, dialogGlobalDefaults).requested && editedModelSettings().policy === 'allow_override') toggleManualModel(true);
   }
 }
 
@@ -3119,7 +3316,7 @@ function wireModelSettings(): void {
   const effortOptions = document.getElementById('effort-options');
   const setEffortOpen = (open: boolean) => {
     if (!effort || !effortOptions) return;
-    toggleModelMenu(effort, effortOptions, open);
+    togglePicker(effort, effortOptions, open);
   };
   if (effort && effortOptions) {
     effort.onclick = () => {
@@ -3156,21 +3353,22 @@ function wireModelSettings(): void {
     const align = (button: HTMLElement, menu: HTMLElement) => {
       if (menu.hidden) return;
       const anchor = button.getBoundingClientRect();
-      if (anchor.bottom <= bounds.top || anchor.top >= bounds.bottom) toggleModelMenu(button, menu, false);
-      else positionModelMenu(button, menu);
+      if (anchor.bottom <= bounds.top || anchor.top >= bounds.bottom) togglePicker(button, menu, false);
+      else positionPicker(button, menu);
     };
     align(pickerButton, list);
     if (effort && effortOptions) align(effort, effortOptions);
   };
   window.addEventListener('resize', alignMenus);
   settingsBody.addEventListener('scroll', alignMenus);
-  const openSettings = (executor: Executor, pending = '', empty = false) => {
-    if (choiceBusy || (empty ? !emptyModelExecutors().includes(executor) : !state.conversation_id)) return;
+  const openSettings = (executor: Executor, pending = '', empty = false, globalDefaults = false) => {
+    if (choiceBusy || (!globalDefaults && (empty ? !emptyModelExecutors().includes(executor) : !state.conversation_id))) return;
+    dialogGlobalDefaults = globalDefaults || !!state.new_chat_defaults;
     dialog.dataset.empty = String(empty);
     dialogModelExecutor = executor;
     dialog.dataset.executor = executor;
-    dialog.dataset.pending = pending || (executor === 'codex' && state.pending_choice?.requested_codex_model
-      ? state.pending_choice.dispatch_id : '');
+    dialog.dataset.pending = globalDefaults ? '' : (pending || (executor === 'codex' && state.pending_choice?.requested_codex_model
+      ? state.pending_choice.dispatch_id : ''));
     catalogModels = [];
     unlistedConfiguredModel = '';
     const levels = document.getElementById('effort-options');
@@ -3185,6 +3383,7 @@ function wireModelSettings(): void {
     dialog.showModal();
     syncModelSettings(true);
   };
+  openModelSettingsFn = openSettings;
   document.getElementById('empty-model-actions')?.addEventListener('click', event => {
     const executor = (event.target as Element).closest<HTMLElement>('[data-empty-model]')?.dataset.emptyModel;
     if (executor === 'codex' || executor === 'dsh') openSettings(executor, '', true);
@@ -3304,21 +3503,180 @@ function wireModelSettings(): void {
       render();
       return;
     }
-    const saved = settingsFor(dialogModelExecutor);
+    const saved = settingsFor(dialogModelExecutor, dialogGlobalDefaults);
     const changes: Record<string, unknown> = {};
     if (policy && policy !== saved.policy) changes.policy = policy;
     if (policy === 'allow_override' && model !== (saved.model || '')) changes.model = model;
     if (effort !== (saved.effort || '')) changes.effort = effort;
     if (dialogModelExecutor === 'dsh' && allow_subagents !== saved.allow_subagents) changes.allow_subagents = allow_subagents;
     const draft = modelDraft;
-    const tool = state.new_chat_defaults ? 'save_new_chat_models'
+    const saveAsDefaults = dialogGlobalDefaults || !!state.new_chat_defaults;
+    const tool = saveAsDefaults ? 'save_new_chat_models'
       : dialogModelExecutor === 'dsh' ? 'save_dsh_model_settings' : 'save_codex_model_settings';
     const args = saved.requested ? {dispatch_id: dialog.dataset.pending, effort}
-      : state.new_chat_defaults ? {...changes, executor: dialogModelExecutor} : changes;
+      : saveAsDefaults ? {...changes, executor: dialogModelExecutor} : changes;
     if (!Object.keys(changes).length || await submitSetting(tool, args)) {
       if (dialog.open && draft === modelDraft) dialog.close();
     }
   };
+}
+
+function syncWorkspace(visible: boolean): void {
+  const trigger = document.getElementById('workspace-btn') as HTMLButtonElement | null;
+  const menu = document.querySelector<HTMLButtonElement>('[data-target="workspace-btn"]');
+  const dialog = document.getElementById('workspace-dialog') as HTMLDialogElement | null;
+  if (!trigger || !dialog || !menu) return;
+  trigger.hidden = menu.hidden = !visible;
+  if (!visible) {
+    if (dialog.open) dialog.close();
+    return;
+  }
+  const mode = state.workspace_mode;
+  const label = mode === 'auto' ? tr("智能决定") : mode === 'in-place' ? tr("原地") : 'Worktree';
+  trigger.disabled = menu.disabled = choiceBusy;
+  trigger.title = tr("当前对话的工作区 · {0}", label);
+  trigger.setAttribute('aria-label', trigger.title);
+  document.getElementById('workspace-current')!.textContent = label;
+  document.getElementById('menu-workspace-value')!.textContent = label;
+  if (!dialog.open) return;
+  for (const btn of dialog.querySelectorAll<HTMLButtonElement>('[data-chat-ws]')) {
+    btn.setAttribute('aria-pressed', String(btn.dataset.chatWs === mode));
+    btn.disabled = choiceBusy;
+  }
+  const status = document.getElementById('workspace-status')!;
+  status.textContent = choiceBusy ? tr("正在保存…") : modelError;
+  status.hidden = !status.textContent;
+}
+
+function wireWorkspaceDialog(): void {
+  const trigger = document.getElementById('workspace-btn');
+  const dialog = document.getElementById('workspace-dialog') as HTMLDialogElement | null;
+  if (!trigger || !dialog) return;
+  trigger.onclick = () => {
+    if (trigger.hidden || choiceBusy || !state.conversation_id || !state.workspace_mode) return;
+    modelError = '';
+    dialog.dataset.conversation = state.conversation_id;
+    dialog.showModal();
+    syncWorkspace(true);
+  };
+  dialog.addEventListener('click', async event => {
+    const mode = (event.target as Element).closest<HTMLButtonElement>('[data-chat-ws]')?.dataset.chatWs;
+    if (!mode || choiceBusy || !dialog.open || dialog.dataset.conversation !== state.conversation_id) return;
+    if (mode === state.workspace_mode || await submitSetting('save_workspace_mode', {workspace_mode: mode})) {
+      if (dialog.open && dialog.dataset.conversation === state.conversation_id) dialog.close();
+    }
+  });
+}
+
+function syncDefaultsDialog(): void {
+  const dialog = document.getElementById('defaults-dialog') as HTMLDialogElement | null;
+  if (!dialog || !dialog.open) return;
+  const g = state.global_defaults;
+  const curExec = defaultsDraft.default_executor ?? g?.default_executor ?? state.default_executor ?? 'ask';
+  const curWs = defaultsDraft.workspace_mode ?? g?.workspace_mode ?? state.default_workspace_mode ?? 'worktree';
+  const curSpeed = defaultsDraft.codex_speed ?? g?.codex?.speed ?? 'inherit';
+  for (const btn of dialog.querySelectorAll<HTMLButtonElement>('[data-default-exec]')) {
+    const val = btn.dataset.defaultExec!;
+    btn.setAttribute('aria-pressed', String(val === curExec));
+    btn.disabled = choiceBusy || (val !== 'ask' && !state.executors?.[val as Executor]?.available);
+  }
+  for (const btn of dialog.querySelectorAll<HTMLButtonElement>('[data-default-ws]')) {
+    btn.setAttribute('aria-pressed', String(btn.dataset.defaultWs === curWs));
+    btn.disabled = choiceBusy;
+  }
+  for (const btn of dialog.querySelectorAll<HTMLButtonElement>('[data-default-speed]')) {
+    btn.setAttribute('aria-pressed', String(btn.dataset.defaultSpeed === curSpeed));
+    btn.disabled = choiceBusy;
+  }
+  const formatSummary = (exec: Executor) => {
+    const s = settingsFor(exec, true);
+    const m = s.policy === 'allow_override' ? (s.model || tr("自定义")) : tr("跟随配置");
+    const e = s.effort || tr("智能分档");
+    return `${m} · ${e}`;
+  };
+  const cs = document.getElementById('defaults-codex-summary');
+  if (cs) cs.textContent = formatSummary('codex');
+  const ds = document.getElementById('defaults-dsh-summary');
+  if (ds) ds.textContent = formatSummary('dsh');
+  for (const btn of dialog.querySelectorAll<HTMLButtonElement>('[data-open-global-model]')) {
+    const ex = btn.dataset.openGlobalModel as Executor;
+    btn.hidden = !state.executors?.[ex]?.available;
+    btn.disabled = choiceBusy;
+  }
+  const confirmBtn = document.getElementById('defaults-confirm') as HTMLButtonElement | null;
+  if (confirmBtn) confirmBtn.disabled = choiceBusy;
+  const status = document.getElementById('defaults-status');
+  if (status) {
+    status.textContent = choiceBusy ? tr("正在保存…") : modelError;
+    status.hidden = !status.textContent;
+  }
+}
+
+function wireDefaultsDialog(): void {
+  const trigger = document.getElementById('defaults-btn');
+  const dialog = document.getElementById('defaults-dialog') as HTMLDialogElement | null;
+  if (!trigger || !dialog) return;
+  trigger.onclick = () => {
+    if (choiceBusy || !app || !state.global_defaults) return;
+    defaultsDraft = {};
+    modelError = '';
+    dialog.dataset.conversation = state.conversation_id || '';
+    dialog.showModal();
+    syncDefaultsDialog();
+  };
+  dialog.addEventListener('click', event => {
+    const target = event.target as Element;
+    const execBtn = target.closest<HTMLButtonElement>('[data-default-exec]');
+    if (execBtn && !execBtn.disabled) {
+      defaultsDraft.default_executor = execBtn.dataset.defaultExec as 'ask' | Executor;
+      syncDefaultsDialog();
+      return;
+    }
+    const wsBtn = target.closest<HTMLButtonElement>('[data-default-ws]');
+    if (wsBtn && !wsBtn.disabled) {
+      defaultsDraft.workspace_mode = wsBtn.dataset.defaultWs as WorkspaceMode;
+      syncDefaultsDialog();
+      return;
+    }
+    const speedBtn = target.closest<HTMLButtonElement>('[data-default-speed]');
+    if (speedBtn && !speedBtn.disabled) {
+      defaultsDraft.codex_speed = speedBtn.dataset.defaultSpeed as CodexSpeed;
+      syncDefaultsDialog();
+      return;
+    }
+    const modelBtn = target.closest<HTMLButtonElement>('[data-open-global-model]');
+    if (modelBtn && !modelBtn.disabled && openModelSettingsFn) {
+      const ex = modelBtn.dataset.openGlobalModel as Executor;
+      // The model dialog stacks above the defaults form. Closing it restores
+      // focus and preserves the executor, workspace and speed edits below.
+      openModelSettingsFn(ex, '', false, true);
+    }
+  });
+  const confirmBtn = document.getElementById('defaults-confirm');
+  if (confirmBtn) {
+    confirmBtn.onclick = async () => {
+      if (choiceBusy || !dialog.open || dialog.dataset.conversation !== (state.conversation_id || '')) return;
+      modelError = '';
+      const g = state.global_defaults;
+      const savedExec = g?.default_executor ?? state.default_executor ?? 'ask';
+      const savedWs = g?.workspace_mode ?? state.default_workspace_mode ?? 'worktree';
+      const savedSpeed = g?.codex?.speed ?? 'inherit';
+      const globalChanges: Record<string, unknown> = {};
+      if (defaultsDraft.default_executor && defaultsDraft.default_executor !== savedExec) {
+        globalChanges.default_executor = defaultsDraft.default_executor;
+      }
+      if (defaultsDraft.workspace_mode && defaultsDraft.workspace_mode !== savedWs) {
+        globalChanges.workspace_mode = defaultsDraft.workspace_mode;
+      }
+      if (defaultsDraft.codex_speed && defaultsDraft.codex_speed !== savedSpeed) {
+        globalChanges.codex_speed = defaultsDraft.codex_speed;
+      }
+      const draft = defaultsDraft;
+      const ok = !Object.keys(globalChanges).length || await submitSetting('save_global_defaults', globalChanges);
+      if (ok && draft === defaultsDraft && dialog.open) dialog.close();
+      else syncDefaultsDialog();
+    };
+  }
 }
 
 async function requestStop(run: StopTarget): Promise<void> {
@@ -3390,7 +3748,7 @@ async function sendQuestion(form: HTMLFormElement): Promise<void> {
       if (!response.ok) throw Error(result?.error || tr("提交失败，请重试"));
     } else {
       if (!app || !connected) throw Error(tr("面板尚未连接，请稍后重试"));
-      const response = await app.callServerTool({name:'reply_to_monitor_question', arguments:args});
+      const response = await app.callServerTool({name:question.kind==='approval' && question.source==='dsh_question'?'approve_dsh_action':'reply_to_monitor_question', arguments:args});
       result = response.structuredContent;
       if (response.isError) throw Error(result?.error || tr("提交失败，请重试"));
     }
@@ -3423,6 +3781,11 @@ function syncReply(form: HTMLFormElement): void {
   const draft = replyDrafts.get(parent);
   const input = form.querySelector('textarea')!;
   const text = draft?.text || '';
+  const drawer = form.closest<HTMLDetailsElement>('.reply-drawer');
+  if (drawer) {
+    drawer.querySelector('summary small')!.textContent = text ? tr("草稿") : '';
+    if (draft?.error) drawer.open = true;
+  }
   if (input.value !== text) input.value = text;
   input.readOnly = !!draft?.sending;
   input.setCustomValidity(text.trim() ? '' : tr("请先填写回复。"));
@@ -3531,7 +3894,7 @@ async function sendReply(form: HTMLFormElement): Promise<void> {
   }
 }
 
-function wireFollowupHint(): void {
+function wireFollowupHint() {
   const bar = document.getElementById('dispatch-followup');
   const button = document.getElementById('followup-help');
   const tip = document.getElementById('followup-tip');
@@ -3539,9 +3902,9 @@ function wireFollowupHint(): void {
   let pinned = false;
   const position = () => {
     if (tip.hidden) return;
-    const anchor = button.parentElement!.getBoundingClientRect();
+    const anchor = button.getBoundingClientRect();
     const left = Math.min(anchor.left, window.innerWidth - tip.offsetWidth - 8);
-    const below = anchor.bottom - 3;
+    const below = anchor.bottom + 3;
     const top = below + tip.offsetHeight <= window.innerHeight - 8 ? below : anchor.top - tip.offsetHeight;
     tip.style.left = Math.max(8, left) + 'px';
     tip.style.top = Math.max(8, top) + 'px';
@@ -3568,10 +3931,41 @@ function wireFollowupHint(): void {
   });
   document.addEventListener('pointerdown', event => { if (!tip.hidden && !bar.contains(event.target as Node)) show(false); });
   document.addEventListener('keydown', event => { if (event.key === 'Escape' && !tip.hidden) show(false); });
+  const current = document.getElementById('followup-current')!;
+  const detail = document.getElementById('followup-detail')!;
+  return (mode?: FollowupMode) => {
+    const label = followupLabel(mode);
+    if (current.textContent === label) return;
+    if (!tip.hidden && bar.dataset.mode !== mode) show(false);
+    bar.hidden = !label;
+    bar.dataset.mode = mode || '';
+    current.textContent = label;
+    detail.textContent = mode === 'event' ? tr("有结果或问题时通知原对话。") : tr("原对话会定时检查进展。");
+    if (!tip.hidden) position();
+  };
 }
 
 function wireControls(): void {
-  wireFollowupHint();
+  syncFollowup = wireFollowupHint();
+  wireDeckSize(()=>{deckExpanded=true;render()});
+  const sessionActions = wireTaskTools({
+    current:()=>state, find:replyTurn, escape:esc,
+    save:async args=>{
+      let queued: number | undefined;
+      const ok = await submitSetting('save_global_defaults', args, data => { queued = data.history_queued; });
+      return ok ? {queued} : {error:modelError || tr("保存失败，请重试")};
+    },
+    async call(name,args){
+      if(!app)throw Error(tr("请在 Monitor 面板中打开"));
+      const owner=state.conversation_id;
+      const response=await app.callServerTool({name,arguments:args},{timeout:180000});
+      if(owner!==state.conversation_id)throw Error(tr("对话已切换"));
+      const data=response.structuredContent;
+      if(response.isError||!data||data.error)throw Error(String(data?.error||(response.content as any[])?.find(c=>c.type==="text")?.text||tr("操作失败")));
+      if(isDashboardState(data))applyIncoming(data);
+      return data;
+    }
+  });
   const feed = document.getElementById('chat-feed');
   document.addEventListener?.('selectionchange', () => {
     const selection = window.getSelection?.();
@@ -3583,7 +3977,16 @@ function wireControls(): void {
   }
   feed?.addEventListener('click', event => {
     const detail = (event.target as Element).closest('summary')?.parentElement as HTMLDetailsElement | null;
-    if (detail && !detail.open) fillDisclosure(detail);
+    if (detail && !detail.open) {
+      fillDisclosure(detail);
+      if (detail.classList.contains('reply-drawer')) requestAnimationFrame(() => {
+        if (detail.open && detail.isConnected) {
+          if(deckExpanded && (innerHeight<720 || innerWidth<450)){deckExpanded=false;render()}
+          detail.querySelector('textarea')?.focus({preventScroll:true});
+          detail.scrollIntoView({block:'nearest'});
+        }
+      });
+    }
   });
   feed?.addEventListener('toggle', event => {
     const detail = event.target as HTMLDetailsElement;
@@ -3652,6 +4055,10 @@ function wireControls(): void {
     if (form.dataset.question) void sendQuestion(form);
     else void sendReply(form);
   });
+  document.getElementById('mt-heading')?.addEventListener('click', () => {
+    deckFolded = !document.getElementById('multi-deck-list')?.hidden;
+    render();
+  });
   document.getElementById('mt-expand-btn')?.addEventListener('click', () => {
     deckExpanded = !deckExpanded;
     render();
@@ -3662,6 +4069,8 @@ function wireControls(): void {
     if (card?.dataset.sid) selectSession(card.dataset.sid);
   };
   wireModelSettings();
+  wireWorkspaceDialog();
+  wireDefaultsDialog();
   wireOverflowMenu();
   refreshConversationMenu = wireConversationMenu(sid => {
     if (demoMode) return;
@@ -3672,7 +4081,16 @@ function wireControls(): void {
     const turn = session.turns.at(-1);
     const stop = turn && (turn.status === 'running' || turn.worker_running) && turn.dispatch_id && turn.cancel_token
       ? {...scope, dispatch_id:turn.dispatch_id, run_token:turn.cancel_token} : undefined;
-    return {...scope, session_id:sid, dispatch_id:did, title:taskTitle(session), stop};
+    // A history row may be unselected or truncated. Use its own native ID
+    // and an owning dispatch, never the active chat or a provisional row ID.
+    const source = [...session.turns].reverse().find(t => t.native_session_id && t.dispatch_id &&
+      t.conversation_id && (scope.all_history || t.conversation_id === scope.conversation_id));
+    const native = source && {
+      native_session_id:source.native_session_id!,
+      dispatch_id:source.dispatch_id!,
+      conversation_id:source.conversation_id!,
+    };
+    return {...scope, session_id:sid, dispatch_id:did, title:taskTitle(session), stop, native};
   }, async ({session_id, dispatch_id, conversation_id, all_history}, confirmation) => {
     const args = {session_id, dispatch_id, conversation_id, all_history, confirmation};
     let result: DeleteReply | undefined;
@@ -3693,7 +4111,7 @@ function wireControls(): void {
     lastFingerprint = '';
     render();
     void pollNow();
-  }, requestStop);
+  }, requestStop, sessionActions?.copySession, app ? sessionActions?.exportSession : undefined);
   const codexIcon = document.getElementById('route-codex-icon');
   if (codexIcon) codexIcon.innerHTML = MINI_OPENAI_SVG;
   document.addEventListener?.('click', event => {
@@ -3847,16 +4265,24 @@ function wireControls(): void {
       render();
     };
   }
-  const scopes = [...document.querySelectorAll<HTMLSelectElement>('[data-history-scope]')];
+  const scopes = [...document.querySelectorAll<HTMLButtonElement>('[data-history-scope]')];
+  const refreshScopes = scopes.map(scope => bindPicker(scope, () => tr("历史范围"), () => [
+    {value:'current', label:tr("当前对话")}, {value:'all', label:tr("全部历史")},
+  ]));
+  syncHistoryScopes = () => {
+    scopes.forEach((scope, i) => {
+      scope.value = allHistory ? 'all' : 'current';
+      refreshScopes[i]();
+    });
+  };
+  syncHistoryScopes();
   for (const scope of scopes) {
-    scope.value = allHistory ? 'all' : 'current';
     scope.disabled = isWebMode;
     scope.onchange = () => {
-      if (choiceBusy) { scope.value = allHistory ? 'all' : 'current'; return; }
+      if (choiceBusy) { syncHistoryScopes(); return; }
       allHistory = scope.value === 'all';
-      for (const other of scopes) other.value = scope.value;
+      syncHistoryScopes();
       stateEpoch++; lastFingerprint = ''; pinnedTarget = null;
-      choiceBusy = false;
       void pollNow();
     };
   }
@@ -3947,7 +4373,7 @@ function bindHost(host: App): void {
     }
     if (hostConversation !== state.conversation_id) earlierEvents.clear();
     allHistory = !hostConversation;
-    document.querySelectorAll<HTMLSelectElement>('[data-history-scope]').forEach(el => { el.value = allHistory ? 'all' : 'current'; });
+    syncHistoryScopes();
     viewedConversation = null;
     if (!hostConversation) {
       const {sessions, focus_session_id, focus_dispatch_id} = result.structuredContent;
@@ -4035,6 +4461,7 @@ async function boot(): Promise<void> {
         ],
         files: [{ path: 'src/auth/token_refresh.ts', kind: 'update' }],
         cmd_count: 1,
+        codex_context: {used: 18320, window: 128000, updated_ms: now},
         tokens: { input: 15200, cached: 12400, output: 3120, reasoning: 640, total: 18320, scope: 'turn' },
       }],
     };
@@ -4089,6 +4516,7 @@ async function boot(): Promise<void> {
     state = {
       conversation_id: context.conversation_id,
       followup_mode: context.followup_mode,
+      workspace_mode: 'worktree',
       route_executor: 'codex',
       executors: { codex: { available: true, label: 'Codex' }, dsh: { available: true, label: 'DSH' } },
       configured_fast: false,
@@ -4109,6 +4537,7 @@ async function boot(): Promise<void> {
       taskLogDetails.set(session.session_id, {open: [`${key}:ev:1:f:0`, `${key}:ev:2`], inner: new Map()});
     }
     translateShell(demoLanguage);
+    syncHistoryScopes();
     applyTheme(params.get('theme') === 'dark' ? 'dark' : 'light');
     setLiveBadge(true, '演示模式');
     render();

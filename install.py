@@ -214,6 +214,25 @@ def replace_locked_install(staged, target, finish=None, protected=()):
         raise
 
 
+def backup_ledger(home, version):
+    """Snapshot through a read-only connection while idle_dispatches holds the writer gate."""
+    database = home / "antigravity-monitor.sqlite"
+    if not database.exists() or not database.stat().st_size:
+        return
+    folder = home / "antigravity-monitor-backups"
+    folder.mkdir(mode=0o700, exist_ok=True)
+    fd, name = tempfile.mkstemp(prefix=f"before-{version}-{time.time_ns()}-", suffix=".sqlite",dir=folder)
+    os.close(fd)
+    try:
+        with closing(sqlite3.connect(database.as_uri()+"?mode=ro",uri=True)) as src, closing(sqlite3.connect(name)) as dst:
+            src.backup(dst)
+            if dst.execute("PRAGMA quick_check").fetchone()[0] != "ok":
+                raise ValueError("Monitor database backup failed verification")
+    except BaseException:
+        Path(name).unlink(missing_ok=True)
+        raise
+
+
 def install(args):
     target = check_target(args.target_dir)
     target.parent.mkdir(parents=True, exist_ok=True)
@@ -224,6 +243,9 @@ def install(args):
             active, protected = configured_homes(target, config)
             previous = updates.version_number(updates.installed_version(target))
             with updates.idle_dispatches(active):
+                incoming = updates.installed_version(ROOT/"plugin")
+                if previous and previous < updates.version_number(incoming):
+                    backup_ledger(active, incoming)
                 result = install_locked(args, target, config, protected=protected)
             if previous and previous < (2, 5, 0):
                 wait_for_upgraded_sidecar(target, active)
@@ -382,7 +404,15 @@ def install_locked(args, target, config=None, *, protected=()):
         if expected:
             verify(argparse.Namespace(target_dir=target, python=py['path'], panel_only=True))
         dsh_groups.publish_desktop(change)
-        configure_followup_sidecar(target, service_env.get('ANTIGRAVITY_MONITOR_FOLLOWUP_MODE'))
+        try:
+            configure_followup_sidecar(target, service_env.get('ANTIGRAVITY_MONITOR_FOLLOWUP_MODE'))
+        except BaseException:
+            if change and change[0].read_bytes() == change[2]:
+                if change[1] is None:
+                    change[0].unlink()
+                else:
+                    dsh_groups.atomic_write(change[0], change[1])
+            raise
 
     with tempfile.TemporaryDirectory(dir=target.parent, prefix=f'.{target.name}-') as staging:
         staged = Path(staging)/'plugin'
@@ -507,8 +537,9 @@ def verify(args):
         tools = request(2,'tools/list',{})
         listed = {tool['name']: tool for tool in tools['tools']}
         names = set(listed)
-        panel_tools = {'save_new_chat_models', 'save_dsh_model_settings', 'save_codex_model_settings', 'set_codex_model_policy', 'set_default_codex_model', 'set_next_codex_effort',
-                       'cancel_pending_dispatch', 'get_monitor_text', 'manage_codex_cli_update'}
+        panel_tools = {'export_monitor_logs', 'list_dsh_workspaces', 'control_dsh_goal', 'save_new_chat_models', 'save_global_defaults', 'save_workspace_mode',
+                       'save_dsh_model_settings', 'save_codex_model_settings', 'set_codex_model_policy', 'set_default_codex_model', 'set_next_codex_effort',
+                       'cancel_pending_dispatch', 'get_monitor_text', 'manage_codex_cli_update', 'compact_codex_context','compact_dsh_context','organize_dsh_history','approve_dsh_action'}
         required = {'open_codex_monitor', 'get_codex_state', 'get_dispatch_status', 'get_monitor_events', 'cancel_monitor_dispatch', 'delete_monitor_chat',
                     'confirm_monitor_dispatch', 'continue_monitor_dispatch', 'steer_monitor_dispatch', 'reply_to_monitor_question', 'set_monitor_executor', 'set_codex_dispatch_speed',
                     'list_dsh_models', 'list_codex_models', 'check_monitor_update', 'install_monitor_update', 'dismiss_monitor_upgrade'} | panel_tools

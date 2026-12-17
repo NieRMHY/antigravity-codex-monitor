@@ -91,11 +91,17 @@ function checkFollowup(method){
   const bar=q('#dispatch-followup'), button=q('#followup-help'), tip=q('#followup-tip');
   check(q('#followup-current').textContent===method&&tip.hidden,'follow-up header');
   check(q('.followup-method')?.textContent===method,'per-round method');
-  check(button.querySelector('svg').getBoundingClientRect().width===12&&button.getBoundingClientRect().width>=24,'inline icon and hit target');
+  const icons=[...button.querySelectorAll('svg')].filter(svg=>svg.getBoundingClientRect().width);
+  const timer=method==='定时跟进'||method==='Timer follow-up';
+  check(bar.parentElement.matches('.header-controls')&&icons.length===1&&icons[0].getBoundingClientRect().width===16&&
+    icons[0]===(timer?button.lastElementChild:button.firstElementChild)&&button.getBoundingClientRect().width>=24,'inline icon and hit target');
+  check(!q('#followup-current').getClientRects().length&&button.getAttribute('aria-labelledby')==='followup-current','visible method row');
   const height=bar.getBoundingClientRect().height;
   button.dispatchEvent(new frame.contentWindow.PointerEvent('pointerenter',{pointerType:'mouse'}));
   const rect=tip.getBoundingClientRect();
-  check(!tip.hidden&&rect.width>0&&rect.left>=0&&rect.right<=frame.clientWidth&&bar.getBoundingClientRect().height===height,'hover follow-up layout');
+  check(!tip.hidden&&rect.width>0&&rect.width<=235&&rect.left>=0&&rect.right<=frame.clientWidth&&bar.getBoundingClientRect().height===height,'hover follow-up layout');
+  check(q('#followup-detail').textContent.includes(timer?(doc().documentElement.lang==='en'?'timer':'定时'):
+    (doc().documentElement.lang==='en'?'questions':'问题')),'wrong follow-up explanation');
   const header=bar.closest('.chat-header').getBoundingClientRect(), icon=button.getBoundingClientRect();
   check(icon.left>=header.left&&icon.right<=Math.min(header.right,frame.clientWidth)&&icon.bottom<=header.bottom,'icon outside toolbar');
   check(button.contains(doc().elementFromPoint(icon.left+icon.width/2,icon.top+icon.height/2)),'another toolbar control covers icon');

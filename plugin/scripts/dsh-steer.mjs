@@ -41,7 +41,17 @@ export function apply(ctx) {
   if (!dir || !attempt) return;
   delete process.env.AGCM_DSH_STEER_DIR;
   const expectedSession = process.env.AGCM_DSH_SESSION || '';
-  let rootAgent = null;
+  let close;
+  ctx.on('agent/created', ({ agent }) => {
+    if (!agent || agent.session?.header?.origin === 'subagent' || close) return;
+    if (expectedSession && agent.id!==expectedSession) return;
+    close = watchSteer(ctx,dir,attempt,agent);
+  });
+  ctx.on('dispose',()=>close?.());
+}
+
+export function watchSteer(ctx,dir,attempt,rootAgent,rpcId) {
+
   let timer = null;
   let watcher = null;
   let draining = false;
@@ -73,6 +83,7 @@ export function apply(ctx) {
         }
         const mode = rec.delivery_mode === 'followup' ? 'followup' : 'steer';
         const msg = await makeUserMessage(rec.message);
+        if(rpcId) msg.source={kind:'user',rpcId};
         if (mode === 'followup' && typeof rootAgent.followup === 'function') {
           rootAgent.followup(msg);
         } else if (typeof rootAgent.steer === 'function') {
@@ -97,29 +108,18 @@ export function apply(ctx) {
     }
   }
 
-  ctx.on('agent/created', ({ agent }) => {
-    if (!agent || agent.session?.header?.origin === 'subagent') return;
-    if (expectedSession && agent.id !== expectedSession) return;
-    if (!rootAgent) {
-      rootAgent = agent;
-      try {
-        watcher = watch(dir, {persistent:false}, (_event, name) => {
-          if (!name || (name.startsWith('steer-') && name.endsWith('.json'))) void drain();
-        });
-        watcher.on('error', () => { watcher?.close(); watcher = null; });
-      } catch { /* The interval also covers filesystems without native notifications. */ }
-      void drain();
-      timer = setInterval(() => { void drain(); }, watcher ? 1000 : 100);
-      timer.unref?.();
-    }
-  });
-
-  ctx.on('dispose', () => {
+  try {
+    watcher = watch(dir, {persistent:false}, (_event, name) => {
+      if (!name || (name.startsWith('steer-') && name.endsWith('.json'))) void drain();
+    });
+    watcher.on('error', () => { watcher?.close(); watcher = null; });
+  } catch { /* The interval also covers filesystems without native notifications. */ }
+  void drain();
+  timer = setInterval(() => { void drain(); }, watcher ? 1000 : 100);
+  timer.unref?.();
+  return () => {
     watcher?.close();
     rootAgent = null;
-    if (timer) {
-      clearInterval(timer);
-      timer = null;
-    }
-  });
+    clearInterval(timer);
+  };
 }

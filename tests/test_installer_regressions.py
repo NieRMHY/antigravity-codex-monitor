@@ -191,3 +191,138 @@ class InstallerRegressions(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "cordis.patch.yml"):
             dsh_groups.configure_desktop(self.target)
         self.assertEqual(overlay.read_bytes(), b"settings: {user: value}\n")
+
+    def test_desktop_change_preserves_user_entries_inside_marker_block(self):
+        overlay = self.terminal_dsh / "profiles/desktop/cordis.patch.yml"
+        overlay.parent.mkdir(parents=True)
+        # Reproduces DSH Desktop appending entries before the trailing # END marker
+        # while wrapping Monitor's name scalar and spacing its flow inject list.
+        source = (
+            "- id: agent-default-model\n"
+            "  config:\n"
+            "    provider: dsh-opencode-go\n"
+            "    model: deepseek-v4.1-flash\n"
+            "# BEGIN antigravity-codex-monitor workspace groups\n"
+            "- insert:\n"
+            "    - id: antigravity-monitor-workspaces\n"
+            "      name: \"C:/Users/example/.gemini/config/plugins/antigravity-codex-monitor/scripts/\\\n"
+            "        dsh-workspaces.mjs\"\n"
+            "      inject: [ workspaceRegistry, sessionController ]\n"
+            "- id: plugin-market\n"
+            "  name: \"@deepseek-ai/dsh-plugin-market\"\n"
+            "  config:\n"
+            "    indexes:\n"
+            "      - https://dshopen.org/index.json\n"
+            "- id: opencode-go\n"
+            "  name: dsh-opencode-go\n"
+            "  config:\n"
+            "    proxyURL: http://127.0.0.1:7897\n"
+            "\n"
+            "# END antigravity-codex-monitor workspace groups\n"
+        )
+        overlay.write_text(source, encoding="utf-8")
+        dsh_groups.configure_desktop(self.target)
+        updated = overlay.read_text(encoding="utf-8")
+        self.assertIn("- id: plugin-market\n", updated)
+        self.assertIn("- id: opencode-go\n", updated)
+        self.assertIn("proxyURL: http://127.0.0.1:7897\n", updated)
+        self.assertEqual(updated.count("antigravity-monitor-workspaces"), 1)
+        # Reinserted at top of the block list so later EOF appends stay outside markers.
+        self.assertLess(updated.index(dsh_groups.GROUP_END), updated.index("- id: agent-default-model"))
+        self.assertLess(updated.index(dsh_groups.GROUP_END), updated.index("- id: plugin-market"))
+        # Uninstall keeps all user entries intact.
+        dsh_groups.configure_desktop(self.target, enable=False)
+        uninstalled = overlay.read_text(encoding="utf-8")
+        self.assertNotIn("antigravity-monitor-workspaces", uninstalled)
+        self.assertNotIn(dsh_groups.GROUP_START, uninstalled)
+        self.assertNotIn(dsh_groups.GROUP_END, uninstalled)
+        self.assertIn("- id: plugin-market\n", uninstalled)
+        self.assertIn("- id: opencode-go\n", uninstalled)
+        self.assertIn("proxyURL: http://127.0.0.1:7897\n", uninstalled)
+
+    def test_desktop_change_preserves_sibling_entries_and_reordered_fields_and_flow_items(self):
+        overlay = self.terminal_dsh / "profiles/desktop/cordis.patch.yml"
+        overlay.parent.mkdir(parents=True)
+        # Shared - insert list, entry placed before - insert, and reordered fields.
+        cases = (
+            (
+                "# BEGIN antigravity-codex-monitor workspace groups\n"
+                "- id: before-monitor\n"
+                "  config:\n"
+                "    id: antigravity-monitor-workspaces\n"
+                "- insert:\n"
+                "    - id: antigravity-monitor-workspaces\n"
+                "      name: \"C:/old/host.mjs\"\n"
+                "      inject: [workspaceRegistry, sessionController]\n"
+                "    - id: custom-sidebar\n"
+                "      name: \"C:/custom/sidebar.mjs\"\n"
+                "# END antigravity-codex-monitor workspace groups\n",
+                ["- id: before-monitor", "id: antigravity-monitor-workspaces", "- id: custom-sidebar"],
+            ),
+            (
+                "# BEGIN antigravity-codex-monitor workspace groups\n"
+                "- insert:\n"
+                "    - name: \"C:/old/host.mjs\"\n"
+                "      id: \"antigravity-monitor-workspaces\"\n"
+                "      inject:\n"
+                "        - workspaceRegistry\n"
+                "        - sessionController\n"
+                "- id: after-monitor\n"
+                "# END antigravity-codex-monitor workspace groups\n",
+                ["- id: after-monitor"],
+            ),
+            (
+                "[ # BEGIN antigravity-codex-monitor workspace groups (flow)\n"
+                "{\"insert\": [{\"id\": \"antigravity-monitor-workspaces\", \"name\": \"C:/old/host.mjs\"}, {\"id\": \"peer\"}]},\n"
+                "{\"id\": \"user-flow\"},\n"
+                "# END antigravity-codex-monitor workspace groups (flow)\n"
+                "]\n",
+                ['{"id": "peer"}', '{"id": "user-flow"}'],
+            ),
+        )
+        for source, expected in cases:
+            with self.subTest(expected=expected):
+                overlay.write_text(source, encoding="utf-8")
+                dsh_groups.configure_desktop(self.target, enable=False)
+                result = overlay.read_text(encoding="utf-8")
+                self.assertNotIn(dsh_groups.GROUP_START, result)
+                self.assertNotIn(dsh_groups.GROUP_END, result)
+                for snippet in expected:
+                    self.assertIn(snippet, result)
+                if "before-monitor" not in source:
+                    self.assertNotIn("antigravity-monitor-workspaces", result)
+                else:
+                    self.assertEqual(result.count("antigravity-monitor-workspaces"), 1)
+
+    def test_rewritten_desktop_flow_and_backup(self):
+        overlay = self.terminal_dsh / "profiles/desktop/cordis.patch.yml"
+        overlay.parent.mkdir(parents=True)
+        for body in (
+            '[\n  # BEGIN antigravity-codex-monitor workspace groups (flow)\n'
+            '  { "insert": [\n   { "id": "antigravity-monitor-workspaces",\n'
+            '     "name": "C:/old/scripts/monitor-view/host.mjs" }\n  ] },\n'
+            '  { id: plugin-market } # peer\n] # END antigravity-codex-monitor workspace groups (flow)\n',
+            '- insert: [{id: antigravity-monitor-workspaces, name: /monitor-view/host.mjs}, {id: plugin-market}] # peer\n',
+            '- insert:\n    - id: antigravity-monitor-workspaces\n      name: /monitor-view/host.mjs\n'
+            '    # peer\n    - id: plugin-market\n',
+        ):
+            with self.subTest(source=body):
+                overlay.write_bytes(body.encode())
+                for _ in range(2):
+                    dsh_groups.configure_desktop(self.target)
+                    self.assertEqual(overlay.read_text().count(dsh_groups.PLUGIN_ENTRY_ID), 1)
+                dsh_groups.configure_desktop(self.target, enable=False)
+                self.assertNotIn(dsh_groups.PLUGIN_ENTRY_ID, overlay.read_text())
+                self.assertIn('plugin-market', overlay.read_text())
+                self.assertIn('# peer', overlay.read_text())
+                backups = self.terminal_dsh / 'antigravity-monitor/backups'
+                self.assertIn(body.encode(), [b.read_bytes() for b in backups.glob('*.yml')])
+
+    def test_unknown_same_id_is_not_overwritten(self):
+        overlay = self.terminal_dsh / "profiles/desktop/cordis.patch.yml"
+        overlay.parent.mkdir(parents=True)
+        example = b'- insert: [{id: antigravity-monitor-workspaces, name: user-plugin}]\n'
+        overlay.write_bytes(example)
+        with self.assertRaises(ValueError):
+            dsh_groups.configure_desktop(self.target)
+        self.assertEqual(overlay.read_bytes(), example)

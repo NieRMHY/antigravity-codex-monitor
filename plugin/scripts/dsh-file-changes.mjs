@@ -1,11 +1,17 @@
 // The public headless tool_result drops the typed value. Observe the committed result
 // before headless emits its receipt, so the monitor can associate both with one call.
 export function apply(ctx) {
+  watchChanges(ctx,null,data=>process.stdout.write(JSON.stringify(data)+'\n'));
+}
+
+export function watchChanges(ctx,agent,send) {
+  const clean=[];
   // A successful guarded write proves whether the destination had to exist. Observe
   // DSH's own decision without probing the path or changing the filesystem policy.
   const patchIntents = new Map();
-  ctx.on('fs/write-intent', async (target, exec, next) => {
+  clean.push(ctx.on('fs/write-intent', async (target, exec, next) => {
     const intent = await next();
+    if (agent && exec?.agent!==agent) return intent;
     if (exec?.name === 'apply_patch' && exec.token) {
       let paths = patchIntents.get(exec.token);
       if (!paths) {
@@ -17,8 +23,9 @@ export function apply(ctx) {
       paths.set(target.displayPath, intents);
     }
     return intent;
-  }, { prepend: true });
-  ctx.on('tools/result', (exec, result) => {
+  }, { prepend: true }));
+  clean.push(ctx.on('tools/result', (exec, result) => {
+    if(agent && exec.agent!==agent)return;
     const intents = patchIntents.get(exec.token);
     patchIntents.delete(exec.token);
     if (!exec.agent || exec.agent.session.header.origin === 'subagent' || exec.parent || result.isError) return;
@@ -62,7 +69,7 @@ export function apply(ctx) {
     } else {
       return;
     }
-    process.stdout.write(JSON.stringify({ type: 'monitor_file_changes', sessionId: exec.agent.id,
-      callId: exec.callId, changes }) + '\n');
-  });
+    send({ type: 'monitor_file_changes', sessionId: exec.agent.id, callId: exec.callId, changes });
+  }));
+  return ()=>clean.forEach(stop=>stop());
 }

@@ -179,11 +179,18 @@ def sync_history():
     with routing.connection() as db:
         if db is None:
             return
-        rows = db.execute("SELECT conversation,trace FROM jobs WHERE executor='dsh' ORDER BY started").fetchall()
+        rows = db.execute("SELECT id,conversation,trace FROM jobs WHERE executor='dsh' ORDER BY started").fetchall()
     names = WorkspaceNames(r["conversation"] for r in rows)
     for row in rows:
         trace = json.loads(row["trace"])
         cwd = trace.get("workdir")
+        sid = trace.get("session_id")
+        if cwd and sid and re.fullmatch(r"session-[a-zA-Z0-9_-]{1,128}", sid):
+            target = dsh_groups.home() / "antigravity-monitor" / "origins" / (sid + ".json")
+            if not target.exists():
+                target.parent.mkdir(exist_ok=True,parents=True)
+                dsh_groups.atomic_write(target,json.dumps(dict(conversation=row["conversation"],dispatch=row["id"],
+                    chat=names.titles.get(row["conversation"]) or "")).encode())
         if cwd and trace.get("session_id") and ws.workspace_path(cwd) in names.native:
             names.sync_title(cwd, names.for_dispatch(row["conversation"], cwd))
 

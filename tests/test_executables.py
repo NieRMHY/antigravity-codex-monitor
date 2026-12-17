@@ -361,3 +361,120 @@ class ExecutableTests(unittest.TestCase):
             with patch.object(sys, "platform", "linux"), patch.dict(os.environ, XDG_DATA_HOME=str(data)), \
                  patch.object(subprocess, "run", side_effect=AssertionError("desktop launcher must not run")):
                 self.assertEqual(executables.executable(name), str(cli))
+
+    def test_linux_codex_desktop_id_and_newer_stable_selection(self):
+        data = self.root / "xdg-data"
+        apps = data / "applications"
+        apps.mkdir(parents=True)
+        desktop_root = self.root / "opt-codex-desktop"
+        desktop_cli = self.make_cli(desktop_root / "resources/codex")
+        (apps / "codex-desktop.desktop").write_text(
+            f'[Desktop Entry]\nExec="{(desktop_root / "start.sh").as_posix()}" %U\n', encoding="utf-8")
+        standalone = self.make_cli(self.root / ".codex/packages/standalone/current/bin/codex")
+        custom = self.make_cli(self.root / "custom-npm/bin/codex")
+        versions = {standalone: "0.173.0", desktop_cli: "0.177.1"}
+
+        def probe(name, path, **kwargs):
+            self.assertEqual(name, "codex")
+            target = Path(path).resolve()
+            return {"available": True, "path": path, "version": "codex-cli " + versions[target]}
+
+        with patch.object(sys, "platform", "linux"), \
+                patch.dict(os.environ, XDG_DATA_HOME=str(data), XDG_DATA_DIRS="", PATH=str(standalone.parent)), \
+                patch.object(executables, "_probe", side_effect=probe):
+            executables.refresh()
+            self.assertTrue(executables.desktop_codex(desktop_cli))
+            self.assertFalse(executables.desktop_codex(custom))
+            # Newer Desktop CLI beats an older standalone.
+            self.assertEqual(executables.executable("codex"), str(desktop_cli))
+            # Newer standalone beats older Desktop CLI.
+            versions[standalone] = "0.178.0"
+            executables.refresh()
+            self.assertEqual(executables.executable("codex"), str(standalone))
+            # Custom npm/PATH binary is never overridden by Desktop.
+            with patch.dict(os.environ, PATH=str(custom.parent)):
+                executables.refresh()
+                self.assertEqual(executables.executable("codex"), str(custom))
+            # Explicit override always wins.
+            with patch.dict(os.environ, ANTIGRAVITY_MONITOR_CODEX_PATH=str(desktop_cli)):
+                self.assertEqual(executables.executable("codex"), str(desktop_cli))
+
+    def test_standalone_symlink_is_probed_only_once(self):
+        standalone = self.make_cli(".codex/packages/standalone/current/bin/codex")
+        launcher = self.root / ".local/bin/codex"
+        launcher.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            launcher.symlink_to(standalone)
+        except (NotImplementedError, PermissionError) as exc:
+            self.skipTest(f"symlinks unavailable: {exc}")
+        except OSError as exc:
+            if getattr(exc, "winerror", None) != 1314:
+                raise
+            self.skipTest("Windows requires permission to create symbolic links")
+        desktop = self.make_cli("desktop/resources/codex")
+        with patch.object(sys, "platform", "linux"), patch.dict(os.environ, PATH=str(launcher.parent)), \
+                patch.object(executables, "_posix_desktop_codex_dirs", return_value=[desktop.parent]), \
+                patch.object(executables, "_managed_version", return_value="0.177.1") as probe:
+            self.assertEqual(executables.executable("codex"), str(launcher))
+            self.assertEqual([c.args[0] for c in probe.call_args_list], [launcher, desktop])
+
+    def test_posix_compares_every_registered_desktop_cli(self):
+        user = self.make_cli("user/resources/codex")
+        system = self.make_cli("system/resources/codex")
+        standalone = self.make_cli(".codex/packages/standalone/current/bin/codex")
+        not_a_file = self.root / "invalid/codex"
+        not_a_file.mkdir(parents=True)
+        folders = [user.parent, user.parent, not_a_file.parent, system.parent]
+        versions = {standalone: "0.174.0", user: "0.173.0", system: "0.179.0"}
+
+        def probe(path, *, info, timeout):
+            self.assertTrue(0 < timeout <= 3)
+            return versions[path]
+
+        for platform in ("linux", "darwin"):
+            with self.subTest(platform=platform), patch.object(sys, "platform", platform), \
+                    patch.object(executables, "registered_dirs", return_value=folders), \
+                    patch.object(executables, "_managed_version", side_effect=probe) as read:
+                self.assertEqual(executables.executable("codex"), str(system))
+                self.assertEqual([c.args[0] for c in read.call_args_list], [standalone, user, system])
+                self.assertLessEqual(sum(c.kwargs["timeout"] for c in read.call_args_list), 6)
+
+        standalone.unlink()
+        for platform in ("linux", "darwin"):
+            for version in ("", "0.190.0-beta.1"):
+                versions[user] = version
+                with self.subTest(platform=platform, first=version), patch.object(sys, "platform", platform), \
+                        patch.object(executables, "registered_dirs", return_value=folders), \
+                        patch.dict(os.environ, PATH=str(user.parent)), \
+                        patch.object(executables, "_managed_version", side_effect=probe) as read:
+                    self.assertEqual(executables.executable("codex"), str(system))
+                    self.assertEqual([c.args[0] for c in read.call_args_list], [user, system])
+
+    def test_managed_version_checks_share_a_deadline(self):
+        candidates = [self.make_cli(f"bundle-{i}/codex") for i in range(3)]
+        with patch.object(executables.time, "monotonic", side_effect=[0, 0, 5.9, 6.1]), \
+                patch.object(executables, "_managed_version", side_effect=["0.174.0", ""]) as read:
+            result = executables._pick_newest_codex(candidates[0], candidates, None)
+        self.assertEqual(result, str(candidates[0]))
+        self.assertEqual(read.call_count, 2)
+        self.assertAlmostEqual(read.call_args_list[1].kwargs["timeout"], .1)
+
+    def test_macos_desktop_and_standalone_share_the_newer_stable_cli(self):
+        bundle = self.root / "Applications/Codex.app"
+        desktop_cli = self.make_cli(bundle / "Contents/Resources/codex")
+        standalone = self.make_cli(self.root / ".codex/packages/standalone/current/bin/codex")
+        versions = {standalone: "0.173.0", desktop_cli: "0.177.1"}
+
+        def probe(name, path, **kwargs):
+            self.assertEqual(name, "codex")
+            return {"available": True, "path": path, "version": "codex-cli " + versions[Path(path)]}
+
+        with patch.object(sys, "platform", "darwin"), \
+                patch.object(executables, "mac_app", return_value=bundle), \
+                patch.object(executables, "_probe", side_effect=probe):
+            executables.refresh()
+            self.assertTrue(executables.desktop_codex(desktop_cli))
+            self.assertEqual(executables.executable("codex"), str(desktop_cli))
+            versions[standalone] = "0.179.0"
+            executables.refresh()
+            self.assertEqual(executables.executable("codex"), str(standalone))

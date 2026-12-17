@@ -117,7 +117,13 @@ def _fit_state(state, max_bytes, session_id="", dispatch_id=""):
                     record[key] = value[:159] + "…"
         for turn in turns:
             _clip_turn_text(turn, 4000)
-            for field, marker in (("events", "omitted_events"), ("files", "omitted_files")):
+            # Copy before clipping: projections can belong to the shared cache.
+            observed = turn.get("dsh_observed")
+            if observed:
+                reply = observed.get("reply", "")
+                turn["dsh_observed"] = dict(status=observed.get("status"), reply=reply[:4000] + ("…" if len(reply) > 4000 else ""))
+            for field, marker in (("events", "omitted_events"), ("files", "omitted_files"),
+                                  ("dsh_external", "omitted_dsh_external")):
                 records = turn.get(field)
                 if records:
                     details.append((session, turn, field, marker, records))

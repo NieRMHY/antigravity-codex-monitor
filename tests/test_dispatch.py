@@ -874,6 +874,72 @@ class DispatchTests(unittest.TestCase):
         with routing.connection() as db:
             self.assertEqual(db.execute("SELECT status FROM jobs WHERE id='one'").fetchone()[0], "completed")
 
+    def test_first_executor_override_uses_the_chat_snapshot_in_both_directions(self):
+        for default, target in (("codex", "dsh"), ("dsh", "codex")):
+            with self.subTest(default=default):
+                routing.save_global_defaults(default_executor=default, codex_speed="fast")
+                chat = "new-" + default
+                routing.choose(chat, target)
+                self.assertEqual(routing.context_state(chat)["route_executor"], target)
+                self.assertEqual(self.prepare("other-" + default, "ordinary-" + default)["executor"], default)
+                routing.save_global_defaults(default_executor="ask", codex_speed="standard")
+                self.assertEqual(routing.context_state(chat)["next_codex_speed"], "fast")
+                with routing.connection() as db:
+                    self.assertEqual(routing.saved_executor(db, chat), target)
+                    self.assertFalse(routing.has_dispatched(db, chat))
+                first = self.prepare(chat, "first-" + default)
+                self.assertEqual((first["status"], first["executor"]), ("running", target))
+                self.assertTrue(self.prepare(chat, "first-" + default)["replayed"])
+                self.assertEqual(self.prepare(chat, "later-" + default)["executor"], target)
+        self.assertEqual(self.spawn.call_count, 6)
+
+    def test_first_choice_follows_prior_edits_and_does_not_bypass_a_pending_dialog(self):
+        routing.set_speed("ask", "fast")
+        routing.save_global_defaults(default_executor="codex")
+        routing.set_speed("fixed", "standard")
+        with self.assertRaisesRegex(ValueError, "弹窗"):
+            routing.choose("ask", "dsh")
+        self.assertEqual(self.prepare("ask", "waiting")["status"], "pending")
+        with self.assertRaisesRegex(ValueError, "待派任务"):
+            routing.choose("ask", "codex")
+        self.spawn.assert_not_called()
+        routing.save_global_defaults(default_executor="ask")
+        routing.choose("fixed", "dsh")
+        routing.choose("fixed", "codex")
+        self.assertEqual(self.prepare("fixed", "first")["executor"], "codex")
+        self.assertEqual(routing.choose("ask", "dsh", "waiting")["executor"], "dsh")
+
+    def test_explicit_executor_cannot_silently_fall_back_before_launch(self):
+        routing.save_global_defaults(default_executor="codex")
+        routing.choose("selected", "dsh")
+        with patch.object(routing, "executable", side_effect=lambda key: key == "codex"):
+            with self.assertRaisesRegex(ValueError, "dsh"):
+                routing.choose("failed", "dsh")
+            for chat in ("selected", "failed"):
+                with self.assertRaisesRegex(ValueError, "dsh"):
+                    self.prepare(chat, chat + "-job")
+                self.assertIsNone(routing.context_state(chat)["pending_choice"])
+            self.spawn.assert_not_called()
+            routing.choose("failed", "codex")
+            self.assertEqual(self.prepare("failed", "failed-job")["executor"], "codex")
+        self.assertEqual(self.prepare("selected", "selected-job")["executor"], "dsh")
+
+    def test_v18_preview_is_not_a_switch_and_launch_failure_keeps_the_new_choice(self):
+        routing.save_global_defaults(default_executor="codex")
+        with routing.connection(True) as db:
+            db.execute("INSERT INTO routes VALUES ('old','dsh')")
+            db.execute("DROP TABLE executor_requests")
+            db.execute("PRAGMA user_version=18")
+        self.assertIsNone(routing.context_state("old")["route_executor"])
+        routing.migrate_existing_database()
+        self.assertEqual(self.prepare("old", "ordinary")["executor"], "codex")
+        routing.choose("new", "dsh")
+        self.spawn.side_effect = OSError("start failed")
+        with self.assertRaises(OSError):
+            self.prepare("new", "retry")
+        self.spawn.side_effect = None
+        self.assertEqual(self.prepare("new", "retry")["executor"], "dsh")
+
     def test_first_choice_is_dispatch_scoped_and_recovered_without_a_chat_picker(self):
         self.assertEqual(routing.overview_conversation(), "")
         with self.assertRaises(ValueError):
@@ -2013,6 +2079,105 @@ class GitWorkspaceTests(unittest.TestCase):
             self.assertIn(f"160000 {v2} 0\texcluded_pkg/child".encode("ascii"),
                           git(checkout, "ls-files", "--stage", "-z", "--", "excluded_pkg/child").stdout)
 
+    def test_sparse_growth_keeps_other_directories_pending_and_initializes_new_gitlinks(self):
+        git = dispatch_workspace.git
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, CODEX_HOME=tmp, GIT_CONFIG_COUNT="0",
+                GIT_ALLOW_PROTOCOL="file", ANTIGRAVITY_SCRATCH_DIR=str(Path(tmp) / "scratch")):
+            root = Path(tmp).resolve()
+            repo, lib = root / "repo", root / "lib"
+            for folder in (lib, repo):
+                folder.mkdir()
+                git(folder, "init", "-q")
+                for name in ("app", "docs", "tools"):
+                    (folder / name).mkdir()
+                    (folder / name / "file").write_bytes(b"base")
+                if folder == repo:
+                    git(repo, "submodule", "add", "-q", lib, "tools/lib")
+                git(folder, "add", ".")
+                git(folder, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", "base")
+            git(repo, "submodule", "deinit", "-f", "tools/lib")
+            git(repo, "sparse-checkout", "set", "--cone", "--sparse-index", "app")
+            job = dict(id="first", conversation="room", executor="codex", cwd=str(repo), mode="write", resume="")
+            checkout = dispatch_workspace.working_directory(job)
+            git(repo, "sparse-checkout", "add", "docs", "tools")
+            git(repo, "submodule", "update", "--init", "tools/lib")
+            (repo / "tools/file").write_bytes(b"local tools")
+            (repo / "tools/lib/app/file").write_bytes(b"local module")
+            docs = dispatch_workspace.working_directory(dict(job, id="second", cwd=str(repo / "docs")))
+            self.assertEqual((docs / "file").read_bytes(), b"base")
+            self.assertFalse((checkout / "tools/file").exists())
+            tools = dispatch_workspace.working_directory(dict(job, id="third", cwd=str(repo / "tools")))
+            self.assertEqual((tools / "file").read_bytes(), b"local tools")
+            self.assertEqual((tools / "lib/app/file").read_bytes(), b"local module")
+            self.assertEqual(git(tools / "lib", "remote").stdout, b"")
+
+    def test_sparse_scope_growth_in_reused_checkout(self):
+        git = dispatch_workspace.git
+        for cone, initial in ((True, "app"), (False, "."), (True, ".")):
+            with self.subTest(cone=cone, initial=initial), tempfile.TemporaryDirectory() as tmp, patch.dict(
+                    os.environ, CODEX_HOME=tmp, GIT_CONFIG_COUNT="0", ANTIGRAVITY_SCRATCH_DIR=str(Path(tmp) / "scratch")):
+                repo = Path(tmp).resolve() / "project"
+                for rel in ("app/code", "app/deleted", "docs/guide", "docs/staged", "docs/removed",
+                            "docs/worker", "docs/nested/指南 [1].txt", "docs/gone", "private/secret"):
+                    p = repo / rel
+                    p.parent.mkdir(parents=True, exist_ok=True)
+                    p.write_bytes(b"base")
+                git(repo, "init", "-q")
+                git(repo, "add", ".")
+                git(repo, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", "base")
+                options = ("--cone", "--sparse-index", "app") if cone else ("--no-cone", "/app/")
+                git(repo, "sparse-checkout", "set", *options)
+                job = dict(id="first", conversation="same", executor="codex", cwd=str(repo / initial),
+                           mode="write", resume="")
+                output = dispatch_workspace.working_directory(job)
+                checkout = output.parent if initial == "app" else output
+                self.assertFalse((checkout / "docs").exists())
+                (checkout / "app/code").write_bytes(b"staged by worker")
+                git(checkout, "add", "app/code")
+                (checkout / "app/code").write_bytes(b"worker")
+                (checkout / "app/deleted").unlink()
+                (checkout / "docs").mkdir()
+                (checkout / "docs/worker").write_bytes(b"worker")
+                git(repo, "sparse-checkout", "add", "docs" if cone else "/docs/")
+                (repo / "docs/staged").write_bytes(b"source")
+                git(repo, "add", "docs/staged")
+                (repo / "docs/removed").unlink()
+                git(repo, "rm", "-q", "docs/gone")
+                (repo / "docs/new").write_bytes(b"new")
+                (repo / "docs/worker").write_bytes(b"source")
+                before = git(repo, "status", "--porcelain", "-z").stdout
+                second = dict(job, id="second", cwd=str(repo / "docs"))
+                docs = dispatch_workspace.working_directory(second)
+                self.assertEqual(docs, checkout / "docs")
+                self.assertEqual((docs / "guide").read_bytes(), b"base")
+                self.assertEqual((docs / "nested/指南 [1].txt").read_bytes(), b"base")
+                self.assertEqual((docs / "staged").read_bytes(), b"source")
+                self.assertEqual((docs / "new").read_bytes(), b"new")
+                self.assertFalse((docs / "removed").exists())
+                self.assertFalse((docs / "gone").exists())
+                self.assertEqual((docs / "worker").read_bytes(), b"worker")
+                self.assertFalse((checkout / "private/secret").exists())
+                self.assertEqual((checkout / "app/code").read_bytes(), b"worker")
+                self.assertEqual(git(checkout, "show", ":app/code").stdout, b"staged by worker")
+                self.assertFalse((checkout / "app/deleted").exists())
+                self.assertIn(b"H docs/guide\0", git(checkout, "ls-files", "-t", "-z").stdout)
+                (docs / "guide").unlink()
+                (docs / "new").unlink()
+                self.assertEqual(dispatch_workspace.working_directory(second), docs)
+                self.assertFalse((docs / "guide").exists())
+                self.assertFalse((docs / "new").exists())
+                self.assertEqual(git(repo, "status", "--porcelain", "-z").stdout, before)
+                if cone and initial == ".":
+                    git(repo, "sparse-checkout", "disable")
+                    (repo / "private/secret").write_bytes(b"full source")
+                    full = dispatch_workspace.working_directory(dict(job, id="full", cwd=str(repo)))
+                    self.assertEqual(full, checkout)
+                    self.assertEqual((full / "private/secret").read_bytes(), b"full source")
+                    self.assertFalse((docs / "guide").exists())
+                    self.assertFalse((docs / "new").exists())
+                    self.assertEqual((full / "app/code").read_bytes(), b"worker")
+                    self.assertEqual(git(full, "show", ":app/code").stdout, b"staged by worker")
+
     def test_sparse_main_repo_create_and_extend_checkout(self):
         git = dispatch_workspace.git
         with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, CODEX_HOME=tmp, GIT_CONFIG_COUNT="0",
@@ -2248,3 +2413,90 @@ class GitWorkspaceTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     dispatch_workspace.working_directory(
                         dict(id="bad-sub", conversation="bad-sub", executor="codex", cwd=str(bad_parent), mode="write", resume=""))
+
+
+@unittest.skipUnless(os.name == "nt", "Windows batch shims")
+class DshCommandTests(unittest.TestCase):
+    """Start npm's DSH entry point directly so a console-free worker keeps stdin."""
+
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+        self.env = {"PATH": ""}
+
+    def make(self, relative):
+        path = self.root / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.touch()
+        return path
+
+    def command(self, cli, cwd=None, env=None):
+        with patch.object(dispatch_worker.routing, "executable", return_value=str(cli)):
+            return dispatch_worker.dsh_command(cwd or self.root, env or self.env)
+
+    def npm(self):
+        shim = self.make("npm/dsh.cmd")
+        shim.write_text('@ECHO off\nGOTO start\n:find_dp0\nSET dp0=%~dp0\nEXIT /b\n:start\n'
+                        'SETLOCAL\nCALL :find_dp0\n'
+                        r'endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & "%_prog%"  '
+                        r'"%dp0%\node_modules\@deepseek-ai\dsh\lib\bin.js" %*' + '\n', encoding="ascii")
+        return shim, self.make("npm/node_modules/@deepseek-ai/dsh/lib/bin.js")
+
+    def test_windows_npm_shim_uses_colocated_node_and_entry(self):
+        shim, entry = self.npm()
+        node = self.make("npm/node.exe")
+        other = self.make("nodejs/node.exe")
+        self.assertEqual(self.command(shim, env={"PATH": str(other.parent)}), [str(node), str(entry)])
+
+    def test_windows_npm_shim_falls_back_to_absolute_path_node_only(self):
+        shim, entry = self.npm()
+        project = self.make("project/node.exe").parent
+        batch = self.make("other/node.cmd")
+        node = self.make("nodejs/node.exe")
+        self.addCleanup(os.chdir, Path.cwd())
+        os.chdir(project)
+        env = {"PATH": os.pathsep.join((".", str(batch.parent), str(node.parent)))}
+        self.assertEqual(self.command(shim, env=env), [str(node), str(entry)])
+        self.assertEqual(self.command(shim, cwd=Path(r"\\server\share\project"), env=env), [str(node), str(entry)])
+        with self.assertRaisesRegex(ValueError, "node.exe"):
+            self.command(shim, env={"PATH": "."})
+
+    def test_windows_npm_shim_without_entry_and_custom_wrappers(self):
+        shim, entry = self.npm()
+        self.make("npm/node.exe")
+        entry.unlink()
+        self.assertEqual(self.command(shim), [str(shim)])
+        entry.touch()
+        for wrapper in (shim, self.make("npm/my-dsh.bat")):
+            wrapper.write_text(r'@node "%~dp0node_modules\@deepseek-ai\dsh\lib\bin.js" --profile custom %*')
+            with patch.dict(os.environ, ANTIGRAVITY_MONITOR_DSH_PATH=str(wrapper)):
+                self.assertEqual(self.command(wrapper), [str(wrapper)])
+                with self.assertRaises(ValueError):
+                    self.command(wrapper, cwd=Path(r"\\server\share\project"))
+
+    @unittest.skipUnless(shutil.which("node.exe"), "requires Node.js")
+    def test_npm_task_survives_console_free_supervisor(self):
+        shim, entry = self.npm()
+        entry.write_text('const fs = require("node:fs"); process.stdout.write(fs.readFileSync(0));')
+        node = Path(shutil.which("node.exe")).resolve()
+        command = self.command(shim, env={"PATH": str(node.parent)})
+        payload = "任务 & 测试 | %USERPROFILE%\nsecond line 🌱".encode("utf-8")
+        control = dispatch_worker.dsh_control
+        with (patch.dict(os.environ, CODEX_HOME=str(self.root)), control.live_run() as (_, flag),
+              tempfile.TemporaryFile() as task):
+            task.write(payload)
+            task.seek(0)
+            result = subprocess.run(control.command([*command, "headless", "-"], flag),
+                                    cwd=self.root, stdin=task, capture_output=True, timeout=15,
+                                    creationflags=subprocess.CREATE_NO_WINDOW)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, payload)
+
+    def test_windows_desktop_shim_still_uses_its_electron_entry(self):
+        shim = self.make("DSH/resources/runtime/cli/bin/dsh.cmd")
+        electron = self.make("DSH/DeepSeek Harness.exe")
+        archive = self.make("DSH/resources/app.asar")
+        self.assertEqual(self.command(shim), [str(electron), "--expose-internals",
+                                              str(archive / "dsh/node_modules/@deepseek-ai/dsh-desktop-host/lib/cli.js")])
+        self.assertEqual(self.env["ELECTRON_RUN_AS_NODE"], "1")

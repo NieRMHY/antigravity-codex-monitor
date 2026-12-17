@@ -1,14 +1,20 @@
 import { tr } from './language';
+import type { SessionTarget } from './task-tools';
 export type StopTarget = { dispatch_id: string; run_token: string; conversation_id: string; all_history: boolean };
-type Target = { title: string; session_id: string; dispatch_id: string; conversation_id: string; all_history: boolean; stop?: StopTarget };
+type Target = { title: string; session_id: string; dispatch_id: string; conversation_id: string; all_history: boolean; stop?: StopTarget; native?: SessionTarget };
 export type DeleteReply = { confirmation?: string; count?: number; native?: boolean; executor?: string; deleted?: boolean; dispatch_ids?: string[]; error?: string };
 
 export function wireConversationMenu(find: (sid: string) => Target | undefined,
     request: (target: Target, confirmation: string) => Promise<DeleteReply>,
-    deleted: (target: Target, ids: string[]) => void, requestStop: (run: StopTarget) => Promise<void>) {
+    deleted: (target: Target, ids: string[]) => void, requestStop: (run: StopTarget) => Promise<void>,
+    copySession?: (sid: string) => Promise<void>, exportSession?: (target: SessionTarget) => void) {
   const menu = document.getElementById('conversation-menu');
   const dialog = document.getElementById('delete-dialog') as HTMLDialogElement | null;
   if (!menu || !dialog) return;
+  const copy = menu.querySelector<HTMLButtonElement>('[data-copy-session]')!;
+  const save = menu.querySelector<HTMLButtonElement>('[data-export-session]')!;
+  const separator = menu.querySelector<HTMLElement>('[role="separator"]')!;
+  const items = () => [...menu.querySelectorAll<HTMLButtonElement>('button:enabled:not([hidden])')];
   const action = menu.querySelector<HTMLButtonElement>('[data-menu-delete]')!;
   const stop = menu.querySelector<HTMLButtonElement>('[data-menu-stop]')!;
   const stopLabel = stop.querySelector<HTMLElement>('[data-stop-label]')!;
@@ -52,7 +58,13 @@ export function wireConversationMenu(find: (sid: string) => Target | undefined,
   function refresh() {
     if (menu!.hidden || !target) return;
     const run = target.stop;
-    const current = find(target.session_id)?.stop;
+    const row = find(target.session_id);
+    const current = row?.stop;
+    const sameSession = !!target.native && target.native.native_session_id === row?.native?.native_session_id
+      && target.native.conversation_id === row.native.conversation_id;
+    copy.hidden = !sameSession || !copySession;
+    save.hidden = !sameSession || !exportSession;
+    separator.hidden = copy.hidden && save.hidden;
     // Keep the run the user opened, even if a new turn starts in the same row.
     const live = !!run && !!current && run.run_token === current.run_token && run.dispatch_id === current.dispatch_id
       && run.conversation_id === current.conversation_id && run.all_history === current.all_history;
@@ -72,7 +84,7 @@ export function wireConversationMenu(find: (sid: string) => Target | undefined,
     stopError.hidden = true;
     menu!.hidden = false;
     refresh();
-    (stop.disabled ? action : stop).focus({preventScroll:true});
+    items()[0]?.focus({preventScroll:true});
   });
   document.addEventListener('pointerdown', event => {
     if (!menu!.hidden && !menu!.contains(event.target as Node) && !(event.target as Element).closest('[data-more-session]')) hideMenu();
@@ -80,9 +92,10 @@ export function wireConversationMenu(find: (sid: string) => Target | undefined,
   menu.addEventListener('keydown', event => {
     if (['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) {
       event.preventDefault();
-      const buttons = [...menu.querySelectorAll<HTMLButtonElement>('button:enabled')];
+      const buttons = items();
+      const i = buttons.indexOf(document.activeElement as HTMLButtonElement);
       const next = event.key === 'Home' ? buttons[0] : event.key === 'End' ? buttons.at(-1)
-        : buttons.find(button => button !== document.activeElement) ?? buttons[0];
+        : buttons[(i + (event.key === 'ArrowUp' ? -1 : 1) + buttons.length) % buttons.length];
       next?.focus();
       return;
     }
@@ -96,6 +109,18 @@ export function wireConversationMenu(find: (sid: string) => Target | undefined,
     const anchor = currentButton();
     if (!menu!.hidden && anchor && event.target instanceof Node && event.target.contains(anchor)) placeMenu();
   }, true);
+  copy.onclick = () => {
+    refresh();
+    if (menu.hidden || copy.hidden || !target?.native) return;
+    hideMenu(true);
+    void copySession?.(target.native.native_session_id);
+  };
+  save.onclick = () => {
+    refresh();
+    if (menu.hidden || save.hidden || !target?.native) return;
+    hideMenu(true);
+    exportSession?.(target.native);
+  };
   stop.onclick = async () => {
     refresh();
     const chosen = target;

@@ -1,5 +1,5 @@
 // Inspect all registered providers that a headless task can use, without starting a session.
-async function catalog(ctx) {
+export async function catalog(ctx) {
   await ctx.get('loader')?.await();
   const { provider: defaultProvider, model: defaultModel } = ctx.agentDefaultModel.currentSelection();
   const listedProviders = typeof ctx.llm.listProviders === 'function'
@@ -48,10 +48,10 @@ async function catalog(ctx) {
       efforts: info?.reasoning?.efforts?.map(e => e.id) || [],
     };
   }));
-  process.stdout.write(JSON.stringify(rows) + '\n');
+  return rows;
 }
 
 export function apply(ctx) {
   const exit = ctx.get('appExit');
-  void catalog(ctx).then(() => exit(0), () => exit(1));
+  void catalog(ctx).then(rows=>{process.stdout.write(JSON.stringify(rows)+'\n');exit(0);}, () => exit(1));
 }

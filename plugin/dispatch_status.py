@@ -24,6 +24,7 @@ def _job(conversation, dispatch_id, db=None, *, page=None):
             row = db.execute(f"""SELECT executor,status,cwd,resume,started,updated,{native_fields},{lineage},{launch} AS launch_model,
                 {attempt} AS attempt_id, json_extract(trace,'$.handoff_from') AS handoff_from,
                 json_extract(trace,'$.workdir') AS workdir, json_extract(trace,'$.model') AS trace_model,
+                json_extract(trace,'$.goal') AS goal,
                 coalesce({registered}json_extract(trace,'$.session_id'),'') AS session_id,
                 {interaction} AS interaction_revision,
                 coalesce(json_extract(trace,'$.worker'), json_extract(trace,'$.launch_pid')) AS pid,
@@ -45,12 +46,12 @@ def _job(conversation, dispatch_id, db=None, *, page=None):
     raise ValueError(localize("当前对话找不到这笔派单，请核对派单编号。"))
 
 
-def _codex_turn(job, dispatch_id, db=None):
+def _codex_turn(job, dispatch_id, db=None, *, summary_only=True):
     sid = job["session_id"]
     for thread in dashboard_server.collect_exec_threads(0, [sid], scan_sessions=False, owned={sid: job["native_rollout_path"]}):
         if thread["session_id"] != sid or not thread["rollout_path"]:
             continue
-        turns = dashboard_server.parse_rollout(thread["rollout_path"], summary_only=True)
+        turns = dashboard_server.parse_rollout(thread["rollout_path"], summary_only=summary_only)
         if job["native_turn_id"]:
             return next((t for t in turns if t["turn_id"] == job["native_turn_id"]), None)
         candidates = [t for t in turns if job["started"] <= (t.get("started_ms") or 0) <= job["updated"]
@@ -138,6 +139,8 @@ def summary(conversation, dispatch_id, *, db=None, reconcile=True, final_message
                   handoff_from=job["handoff_from"] if native and native != job["handoff_from"] else None,
                   model=model, model_source=source, workdir=job["workdir"] or job["cwd"] or None,
                   updated_ms=job["updated"])
+    if job["goal"]:
+        result["goal"] = json.loads(job["goal"])
     pending = job["pending_questions"]
     result.update(interaction_revision=job["interaction_revision"], interaction_state="awaiting_user" if pending else job["status"],
                   pending_questions=pending, pending_question=pending[0] if pending else None,

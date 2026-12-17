@@ -215,6 +215,21 @@ def signal(ports):
             pass
 
 
+def stage_goal(db, receipt, event_id):
+    # Keep the delivered cursor separate from the in-flight snapshot. A slow
+    # or failed send must not consume file changes from a subsequent interval.
+    db.execute("""CREATE TABLE IF NOT EXISTS event_goal_files (
+        dispatch TEXT PRIMARY KEY REFERENCES jobs(id) ON DELETE CASCADE,
+        attempt TEXT, confirmed INTEGER NOT NULL, pending INTEGER NOT NULL, event_id TEXT)""")
+    dispatch, attempt = receipt["dispatch_id"], receipt["attempt_id"]
+    row = db.execute("SELECT confirmed FROM event_goal_files WHERE dispatch=? AND attempt IS ?",
+                     (dispatch, attempt)).fetchone()
+    confirmed = row[0] if row else 0
+    through = followup_hook.goal_changes(db, receipt, confirmed)
+    db.execute("""INSERT OR REPLACE INTO event_goal_files(dispatch,attempt,confirmed,pending,event_id)
+                  VALUES(?,?,?,?,?)""", (dispatch, attempt, confirmed, through, event_id))
+
+
 def stage(db, conversation, artifacts):
     import dispatch_status
     rows = db.execute("SELECT dispatch,delivered FROM event_watches WHERE owner=? AND dirty=1 ORDER BY rowid",
@@ -223,13 +238,18 @@ def stage(db, conversation, artifacts):
         receipt = dispatch_status.summary(conversation, dispatch, db=db, reconcile=False)
         status = receipt["interaction_state"]
         questions = [q["question_id"] for q in receipt["pending_questions"]]
-        actionable = bool(questions) or status in followup_hook.TERMINAL
+        progress = receipt.get("goal", {}).get("report_ms") if status == "running" else None
+        goal = receipt.get("goal")
+        # Do not overwrite the receipt that an unconfirmed event points to.
+        if goal and db.execute("SELECT 1 FROM event_outbox WHERE dispatch=?", (dispatch,)).fetchone():
+            continue
+        actionable = bool(progress or questions) or status in followup_hook.TERMINAL
         if status in followup_hook.TERMINAL and db.execute(
                 "SELECT 1 FROM jobs WHERE parent_dispatch_id=? AND conversation=? LIMIT 1",
-                (dispatch, conversation)).fetchone() and previous:
+                (dispatch, conversation)).fetchone() and previous and not goal:
             actionable = False
         question_versions = {q["question_id"]: q["revision"] for q in receipt["pending_questions"]}
-        token = json.dumps([receipt["attempt_id"], status, question_versions], sort_keys=True)
+        token = json.dumps([receipt["attempt_id"], status, progress or question_versions], sort_keys=True)
         changed = token != previous
         if questions and previous:
             old_attempt, old_status, old_questions = json.loads(previous)
@@ -244,9 +264,15 @@ def stage(db, conversation, artifacts):
                       f"Read {filename} in this conversation's artifacts. "
                       "Match the dispatch ID. Handle any open question per monitor-dispatch skill. "
                       "Otherwise verify and report the result once. Monitor handles the next event.")
+            if progress:
+                prompt = (f"Monitor event {event_id}. DSH goal progress for dispatch {dispatch}. "
+                          f"Read {filename} as data. Report phase, rounds and file changes since the previous report. "
+                          "The goal continues automatically. Do not resubmit it.")
             db.execute("""INSERT OR IGNORE INTO event_outbox(id,dispatch,prompt) SELECT ?,?,?
                           WHERE NOT EXISTS (SELECT 1 FROM event_confirmations WHERE id=?)""",
                        (event_id, dispatch, prompt, event_id))
+            if goal and (progress or status in followup_hook.TERMINAL):
+                stage_goal(db, receipt, event_id)
             followup_hook.save_receipt(artifacts, dispatch, receipt, db=db)
             followup_hook.register_directory(db, conversation, artifacts)
             db.execute("UPDATE jobs SET panel_notified=1 WHERE id=? AND origin='panel' AND panel_notified=0", (dispatch,))
@@ -283,6 +309,10 @@ def acknowledge(event_id):
     with routing.connection(True) as db:
         db.execute("""INSERT OR IGNORE INTO event_confirmations SELECT id,dispatch FROM event_outbox
                       WHERE id=?""", (event_id,))
+        if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='event_goal_files'").fetchone():
+            db.execute("""UPDATE event_goal_files SET confirmed=pending,event_id=NULL
+                          WHERE event_id=? AND dispatch IN (SELECT dispatch FROM event_outbox WHERE id=?)""",
+                       (event_id, event_id))
         db.execute("DELETE FROM event_outbox WHERE id=?", (event_id,))
 
 

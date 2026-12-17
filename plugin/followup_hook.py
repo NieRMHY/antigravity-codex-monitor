@@ -218,27 +218,35 @@ def deliver(event, emit=None):
     use_server_home()
     response = {}
     routing.reap_interrupted()
-    if safe_watches and watches.is_dir():
+    has_watches = safe_watches and watches.is_dir()
+    if has_watches:
         remember_existing_directory(conversation, artifacts)
-        with locked(watches / ".lock"):
-            response = read_watches(artifacts, watches, conversation, prompt_dispatch(event.get("lastUserInput")))
     import event_followup
     notices = event_followup.upgrade_notices(conversation)
-    if notices:
-        response.setdefault("injectSteps", []).extend(notices)
     with routing.connection() as db:
         version = db.execute("PRAGMA user_version").fetchone()[0] if db else 0
         pending = ((version >= 8 and db.execute("SELECT 1 FROM jobs WHERE conversation=? AND origin='panel' AND panel_notified=0 LIMIT 1", (conversation,)).fetchone())
                    or (version >= 9 and db.execute("SELECT 1 FROM question_notifications WHERE conversation_id=? AND state='pending' LIMIT 1", (conversation,)).fetchone()))
-    if pending:
-        with routing.connection(True) as db:
-            steps = question_notifications(conversation, artifacts, db) + panel_notifications(conversation, artifacts, db)
-            if steps:
-                response.setdefault("injectSteps", []).extend(steps)
-            if emit:
-                emit(response)  # Flush stdout before committing the notification acknowledgements.
-        return None if emit else response
-    return response
+    # Keep the writer -> watch lock order used by timer registration and deletion.
+    # A failed host write must leave both notification and goal progress retryable.
+    with (routing.connection(True) if pending else nullcontext()) as db:
+        steps = (question_notifications(conversation, artifacts, db) + panel_notifications(conversation, artifacts, db)
+                 if pending else [])
+        with (locked(watches / ".lock") if has_watches else nullcontext()):
+            after_emit = []
+            if has_watches:
+                response = read_watches(artifacts, watches, conversation,
+                                        prompt_dispatch(event.get("lastUserInput")), after_emit=after_emit)
+            if notices or steps:
+                response.setdefault("injectSteps", []).extend([*notices, *steps])
+            if emit and (pending or after_emit):
+                emit(response)
+            for marker, updated in after_emit:
+                if updated is None:
+                    marker.unlink(missing_ok=True)
+                else:
+                    save(marker, updated)
+            return None if emit and (pending or after_emit) else response
 
 
 def question_notifications(conversation, artifacts, transaction=None):
@@ -307,6 +315,23 @@ def panel_notifications(conversation, artifacts, transaction=None):
     return steps
 
 
+def goal_changes(db, receipt, cursor):
+    """Collect confirmed file events since this attempt's last acknowledged batch."""
+    paths = {}
+    for seq, changes in db.execute("""
+            SELECT e.seq,json_extract(e.event,'$.changes') FROM job_events e
+            JOIN jobs j ON j.id=e.job_id
+            WHERE j.id=? AND j.conversation=? AND j.attempt_id IS ? AND e.seq>=?
+            AND json_extract(e.event,'$.kind')='file_change' ORDER BY e.seq""",
+            (receipt["dispatch_id"], receipt["conversation_id"], receipt["attempt_id"], cursor)):
+        for item in json.loads(changes or "[]"):
+            if item.get("path"):
+                paths[item["path"]] = None
+        cursor = seq + 1
+    receipt["goal"].update(changed_files=list(paths), changed_count=len(paths))
+    return cursor
+
+
 def write_receipt(artifacts, dispatch, receipt, *, db=None):
     import dispatch_status
     receipt.pop("final_message_file", None)
@@ -342,7 +367,7 @@ def save_receipt(artifacts, dispatch, receipt, *, db=None):
         write_receipt(artifacts, dispatch, receipt, db=db)
 
 
-def read_watches(artifacts, watches, conversation, target):
+def read_watches(artifacts, watches, conversation, target, *, after_emit=None):
     # Some hosts deliver timers as separate notifications and retain the original
     # lastUserInput. Refresh each named artifact there, without consuming a watch.
     markers = list(watches.glob("*.json"))
@@ -384,11 +409,39 @@ def read_watches(artifacts, watches, conversation, target):
                 continue
             result = artifacts / receipt_filename(dispatch)
             addressed = dispatch == target
-            try:
-                receipt = dispatch_status.summary(conversation, dispatch, reconcile=False)
-            except ValueError:
-                receipt = {"dispatch_id": dispatch, "status": "unavailable"}
-            status = receipt["status"]
+            with routing.connection() as snapshot:
+                try:
+                    receipt = dispatch_status.summary(conversation, dispatch, db=snapshot, reconcile=False)
+                except ValueError:
+                    receipt = {"dispatch_id": dispatch, "status": "unavailable"}
+                status = receipt["status"]
+                progress = receipt.get("goal", {}).get("report_ms") if status == "running" else None
+                if receipt.get("goal") and (progress or status in TERMINAL):
+                    attempt = receipt.get("attempt_id")
+                    delivery = f"{attempt}:{progress or status}"
+                    if watch.get("delivered") == delivery and result.is_file():
+                        continue
+                    cursor = watch.get("goal_cursor", 0) if watch.get("goal_attempt") == attempt else 0
+                    if type(cursor) is not int or not 0 <= cursor < 2**63:
+                        cursor = 0
+                    through = goal_changes(snapshot, receipt, cursor)
+                    if not addressed and status in TERMINAL:
+                        receipt["timer_pending"] = True
+                    write_receipt(artifacts, dispatch, receipt)
+                    if not addressed or watch.get("delivered") == delivery:
+                        continue
+                    # Keep the original watch retryable until stdout is flushed.
+                    updated = None if status in TERMINAL else dict(
+                        watch, last=status, revision=receipt.get("revision"), delivered=delivery,
+                        goal_attempt=attempt, goal_cursor=through)
+                    if after_emit is not None:
+                        after_emit.append((marker, updated))
+                    elif updated is None:
+                        marker.unlink(missing_ok=True)
+                    else:
+                        save(marker, updated)
+                    response = terminal_notice(dispatch, receipt, result)
+                    continue
             if status not in TERMINAL | {"pending", "running", "unavailable"}:
                 continue
             revision = receipt.get("revision")
@@ -402,7 +455,8 @@ def read_watches(artifacts, watches, conversation, target):
                 write_receipt(artifacts, dispatch, receipt)
                 marker.unlink(missing_ok=True)
                 continue
-            if not addressed or watch.get("delivered") == status:
+            delivery = status
+            if not addressed or watch.get("delivered") == delivery:
                 if changed:
                     save(marker, watch)
                 continue
@@ -410,7 +464,7 @@ def read_watches(artifacts, watches, conversation, target):
             if status in TERMINAL or status == "unavailable":
                 marker.unlink(missing_ok=True)
             else:
-                save(marker, {**watch, "delivered": status})
+                save(marker, {**watch, "delivered": delivery})
             response = terminal_notice(dispatch, receipt, result)
         except (OSError, ValueError, KeyError, TypeError, sqlite3.Error):
             continue

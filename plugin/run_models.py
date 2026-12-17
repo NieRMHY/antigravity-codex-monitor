@@ -192,9 +192,22 @@ def dsh(job, trace):
         if path.suffix not in (".jsonl", ".zstd") or (path.suffix == ".zstd" and zstd is None):
             continue
         turns = _dsh_turns(path, signature(path))
-        for ts, model, effort, display, usage in turns:
-            if ts >= job["started"] and (job["status"] == "running" or ts <= job["updated"]):
-                return (*tuple(v if isinstance(v, str) else "" for v in (model, effort, display)), usage)
+        if not job["started"]:
+            continue
+        end = job["ended_ms"] if "ended_ms" in job.keys() else None
+        matches = [row for row in turns if row[0] >= job["started"] and
+                   (job["status"] == "running" or row[0] <= (end or job["updated"]))]
+        if not matches:
+            continue
+        _, model, effort, display, usage = matches[0]
+        if trace.get("goal"):
+            # Count automatic rounds in this dispatch, excluding later resumes.
+            counts = [row[4] for row in matches if row[4] is not None]
+            if counts:
+                usage = {"scope": "turn", **{
+                    key: sum(item[key] for item in counts) for key in ("input", "cached", "output", "total")
+                    if all(key in item for item in counts)}}
+        return (*tuple(v if isinstance(v, str) else "" for v in (model, effort, display)), usage)
     return "", "", "", None
 
 

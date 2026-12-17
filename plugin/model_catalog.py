@@ -170,6 +170,10 @@ async def native_requests(command, launch_dir, env=None):
 
 def dsh_models(conversation, cwd=""):
     import dispatch_worker
+    import dsh_native
+    desktop = dsh_native.models()
+    if desktop is not None:
+        return desktop
     directory = project_directory(conversation, cwd) or Path.cwd()
     env = routing.codex_environment()
     args = dispatch_worker.dsh_command(directory, env) + ["headless"]

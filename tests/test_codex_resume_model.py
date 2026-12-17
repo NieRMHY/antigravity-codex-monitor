@@ -11,6 +11,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "plugin"))
 import executables
+from dispatch_worker import exec_model
 
 
 class LocalResponses(BaseHTTPRequestHandler):
@@ -58,8 +59,9 @@ class CodexResumeModelTests(unittest.TestCase):
             try:
                 for model in ("fixture-A", "fixture-B", None, "fixture-unavailable"):
                     args = [executables.executable("codex"), "exec", "--skip-git-repo-check", "-s", "read-only"]
-                    if model:
-                        args.extend(["-m", model])
+                    selected = exec_model(args[0], tmp, model, session, env)
+                    if selected:
+                        args.extend(["-m", selected])
                     if session:
                         args.extend(["resume", session])
                     result = subprocess.run([*args, "--json", "-"], input="Reply OK.", env=env, cwd=tmp,

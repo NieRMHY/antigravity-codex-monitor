@@ -1,11 +1,11 @@
 # Antigravity Codex Monitor
 
 > [!NOTE]
-> **项目出处说明**：本仓库基于原作者 [@Lyl101010](https://github.com/Lyl101010) 的开源项目 [Lyl101010/antigravity-codex-monitor](https://github.com/Lyl101010/antigravity-codex-monitor)（MIT License，基线版本 `v2.7.3`）独立拉取并做二次开发与定制维护，后续视上游进展按需合并更新。原项目的版权与致谢归原作者所有，详见 [LICENSE](./LICENSE)。
+> **项目出处说明**：本仓库基于原作者 [@Lyl101010](https://github.com/Lyl101010) 的开源项目 [Lyl101010/antigravity-codex-monitor](https://github.com/Lyl101010/antigravity-codex-monitor)（MIT License，当前合入基线 `v2.8.5`）独立拉取并做二次开发与定制维护，后续视上游进展按需合并更新。原项目的版权与致谢归原作者所有，详见 [LICENSE](./LICENSE)。
 
 **简体中文** · [English](./README.en.md) · [🎮 在线交互试玩（免安装）](https://lyl101010.github.io/antigravity-codex-monitor/)
 
-[![Version](https://img.shields.io/badge/version-2.7.3-3D6470.svg)](https://github.com/Lyl101010/antigravity-codex-monitor/releases/latest)
+[![Version](https://img.shields.io/badge/version-2.8.5-3D6470.svg)](https://github.com/Lyl101010/antigravity-codex-monitor/releases/latest)
 [![Antigravity](https://img.shields.io/badge/Antigravity-2.x%20MCP%20App-C96442.svg)](#快速安装新用户)
 [![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-4B5563.svg)](#快速安装新用户)
 [![Windows、macOS 和 Linux 验证](https://github.com/Lyl101010/antigravity-codex-monitor/actions/workflows/verify.yml/badge.svg?branch=main)](https://github.com/Lyl101010/antigravity-codex-monitor/actions/workflows/verify.yml?query=branch%3Amain)
@@ -49,7 +49,7 @@
 
 ---
 
-## 2.6 核心功能亮点
+## 核心功能
 
 ### 1. 实时可观测（零额外额度）
 
@@ -57,19 +57,28 @@
   Codex 橙金火花、DSH 蓝色扫光，结合任务描述、同类历史耗时与实时工作量动态估算节奏。开启「自动跟随」后命令列表滚再长进度条也稳稳吸顶，跑完拉满提亮再展开总结。
 - **命令、代码读取、红绿 Diff 与 Token 账单**<br>
   随时展开正在跑的 Shell / PowerShell 输出、源码与 Markdown 读取及红绿增删 Diff；一眼核对派单方与执行方的真实模型、思考强度，以及输入/输出 Token 与缓存命中率。超长派单或答复点击「查看完整」即可分段读到末尾。
+- **Codex 上下文与手动压缩**<br>
+  任务顶部的「上下文」按 Codex 最新上报的用量和窗口大小更新。70% 提醒留意余量，85% 建议压缩。点开可查看已用、剩余、上限、更新时间和压缩次数。自动压缩时机由 Codex 决定。<br>
+  在 Monitor 派发的最新 Codex 任务中，点「手动压缩」并确认，Codex 会用摘要替换较早的上下文，可能消耗额度。运行中可排到本轮成功结束后执行，开始前可取消。若期间已自动压缩，排队请求会跳过。独立打开的外部会话在原客户端操作。<br>
+  升级后重启 Monitor MCP 并重新打开面板。旧会话如果保留了原生会话和轮次记录，且最新任务可以续跑，就能直接手动压缩。旧记录缺少用量时，面板会等 Codex 下次上报再显示百分比。<br>
+  多任务全部完成后自动收起。点击「本对话任务」可展开列表，点击「插队补充」或「回复并继续」可展开输入框，收起后会保留草稿。
 - **按对话聚焦 + 跨项目全局检索**<br>
   默认只展示当前聊天的派单，不串台；切到「全部历史」即可跨项目搜索，也能直接查看你在终端独立启动的 Codex 会话（窄侧栏同样可搜）。
 
 ### 2. 面板与主对话双向操控（v2.6 全面增强）
 
 - **Codex & DSH 双执行器，按对话记忆、随时换挡**<br>
-  本机只装了其中一个时，新对话首单**免弹窗直跑**；两个都装了首单选一次，同一对话自动记住。随时可在面板顶栏切换下一单归谁，也可在聊天里直接说「后续派给 DSH / Codex」。写任务默认以完全访问运行（可按需改为工作区内沙盒），只读审阅严格锁定只读权限。
+  只有一个执行器可用时，新对话首单直接启动。两个都可用时，默认在首单询问一次，也可以预选 Codex 或 DSH。预选后仍可在首单前告诉主对话“这次派给 DSH”或“这次派给 Codex”。切换只影响当前对话，后续新任务沿用该选择，直到再次切换。写任务默认以完全访问运行（可改为工作区内沙盒），只读审阅保持只读。
+- **新对话默认配置**<br>
+  点击宽面板顶栏的滑杆按钮，或在窄侧栏打开 **⋯ → 新对话默认配置**。可预设执行器、Git 工作区、Codex 速度、两种执行器的模型与思考强度，以及 DSH 子代理开关。首单或首次编辑时会为该对话保存一份设置，之后修改默认配置会保留已有对话的选择。
+- **当前对话的工作区**<br>
+  点击主面板上的文件夹按钮，或在窄侧栏打开 **⋯ → 当前工作区**，选择「智能决定」「始终原地」或「始终 Worktree」。选择后立即保存，仅影响本对话新派的 Git 任务。运行中和续跑的任务沿用原目录。
 - **运行中「插队发送」（Mid-turn Steer）、卡片答题与多轮追问**<br>
   - **中途纠偏不用重跑**：任务执行期间既能在面板点「插队发送」，也能直接在主对话让 Antigravity 调用 `steer_monitor_dispatch` 注入补充指令；若任务恰好跑完，会自动继承原设置无缝续跑。
   - **卡片内直接拍板**：执行器提问时点顶部提醒直达题卡，点选或手填答案后实时显示「已送达」，重开面板随时回看（执行中也可提前写好草稿）。
   - **同会话多轮追问与失败换模重试**：任务结束后点「回复并继续」（或由主对话调用 `continue_monitor_dispatch`）即可在原会话与原目录连续追问多轮；子单超时或报错后还能自动回溯原生会话，并在重试时直接切换模型或子代理开关。
 - **双模式选模、Codex Fast 与 DSH 子代理控制**<br>
-  默认「**跟随配置**」走本机 CLI 默认模型或环境变量，从服务端拦住 AI 擅自换模。在顶栏点「**Codex 模型**」或「**DSH 模型**」切到「**自定义**」后，可从本机实时模型目录为当前对话（或未绑定面板下的新对话默认值）指定模型与思考档位，也支持按单传入 `codex_model` 或跨供应商 `dsh_model`（`provider/model`）。Codex 顶栏配有独立 **Fast 速度开关**；DSH 模型弹层内置对话级 **「允许调用子代理」** 开关（亦支持按单 `dsh_allow_subagents` 覆盖）。
+  默认「**跟随配置**」走本机 CLI 默认模型或环境变量，从服务端拦住 AI 擅自换模。在顶栏点「**Codex 模型**」或「**DSH 模型**」切到「**自定义**」后，可从本机实时模型目录为当前对话指定模型与思考档位，也支持按单传入 `codex_model` 或跨供应商 `dsh_model`（`provider/model`）。切换顶栏的 **Fast** 开关可调整当前对话的速度。手动调整后，点开关旁的回转箭头可恢复跟随 Codex 配置。DSH 模型弹层内置对话级 **「允许调用子代理」** 开关（亦支持按单 `dsh_allow_subagents` 覆盖）。
 - **事件驱动的原对话自动跟进**<br>
   在 Antigravity 标准插件目录安装或升级时，默认启用内置 **Followup Sidecar**：任务完成、失败、中止或等待回答时，等原聊天空闲后自动回传回执；切去别的聊天或关掉面板都不影响投递，等待期间**零模型轮询、无 20 次上限**（详见 [Sidecar 配置说明](https://antigravity.google/docs/sidecars/#user-configuration-configjson)）。若当前环境暂不支持 Sidecar，会自动降级为宿主 `schedule` 定时跟进（每单最多检查 20 次）。
 - **开箱即用的主动派单分工规则**<br>
@@ -78,10 +87,36 @@
 ### 3. 并发隔离与免维护更新
 
 - **多单并发与 Git 隔离工作树护航**<br>
-  - **Git 项目并行开写**：同一对话可把前后端拆成两单同时派给 Codex，已有工作树被占用时会自动另建独立副本；也支持先只读查代码、拍板后无缝转入写副本。首次建副本自动带走**本地未提交的增删改**与**已初始化的 Git 子模块**（尚无首次 commit 的新仓库需 Git 2.42+），Git 或子模块异常时启动前安全拦停。
+  - **始终 Worktree** 是安装和升级后的默认选择。首次创建隔离副本时，会带上所选目录内未提交的增删改与已初始化的子模块。新仓库首次提交前需要 Git 2.42 或更高版本。
+  - **始终原地** 直接修改项目文件，适合在 IDE 中查看变化、复用本地依赖或使用热更新。同一工作区已有冲突任务时，Monitor 会提示等待。
+  - **智能决定** 在项目空闲时可原地编辑，遇到并发写入或模型建议隔离时使用 Worktree。固定模式优先于模型建议。原仓库正被原地编辑时，新副本只用已提交的版本。若任务依赖尚未提交的文件或子模块，请等原地任务完成后再派。
+  - 在任务标题和历史列表查看 **原地 / Worktree** 标签，展开工作目录即可核对路径。续跑沿用原任务的目录。
+  - 在原仓库扩大 Git **稀疏检出**范围后，在同一对话中向新增目录派单即可。工作副本会补齐新纳入的文件，保留此前的修改、暂存和删除。
   - **普通文件夹分模块并行**：未用 Git 的目录可按不同子目录/文件分派多单同时写入（如 A 改 `frontend/`、B 改 `backend/`）；未选项目时双执行器共用同一临时目录。
 - **随时叫停、安全清理与面板内一键更新**<br>
   既可在任务行末 `⋮ → 立即终止本单` 叫停，也可直接在主对话让 AI 中止运行中或待派任务；已结束派单可在 `⋮` 菜单预览影响范围后一键永久清理。面板打开自动检查 GitHub 最新正式版（常开每 6 小时复查），只有你主动点击「**更新到 v…**」才会在当前任务跑完后下载安装。
+
+### 4. 会话复盘与 DSH 互通（v2.8.5）
+
+在历史列表里点击会话右侧的 **⋮**，可以 **复制 Session ID** 或 **导出完整子会话**。导出包含这段对话中同一执行器、同一原生 Session ID 的全部派单和续派。要把主对话和全部 Codex、DSH 派单打成一个 ZIP，点击面板顶部 **⋯ → 导出整个 Antigravity 对话**。
+
+打开包内的 `README.md` 查看各单摘要，`manifest.json` 记录父子关系和原生会话 ID。勾选附带原生日志后，Monitor 会按轮次提取日志，并在包内列出缺失的记录。文件保存在本机 `~/Downloads/Antigravity Monitor`，分享前请检查其中的代码和敏感信息。
+
+多任务列表收起时保留一行，优先显示运行中的任务。上下拖动分隔条调整展开高度，宽面板与窄侧栏分别记忆。双击分隔条恢复自动高度。
+
+打开 **当前工作区 → DSH 分组与长期目标**，或从 **新对话默认配置** 设置后续对话。新会话可选择已注册的 Agent 模式和审查权限。续派沿用原会话的模式，权限仍受本次任务上限约束。需要确认时请在面板查看具体操作，决定是否允许本次操作。
+
+**按项目聚合** 适合同一个项目开多个工作副本。支持该能力的 DSH 将新会话归属到主项目，实际工作目录仍指向所选副本。工作副本丢失或被替换时请先恢复原目录再续派。也可以按实际工作目录分组，选择已有工作区，或新建并命名分组。
+
+**整理历史派单** 可在各分组模式下独立使用。先预览，再确认执行。当前对话入口覆盖相关项目下的其他对话，全局入口覆盖所有项目。手动分组、运行中及来源不明的会话会跳过。DSH 离线时批次等待处理。整理保留原会话 ID、工作副本和原生工作区记录。支持 DSH 工作区订阅的远程客户端会自动刷新，按主项目显示已整理的历史会话。访客只能看到授权范围内的分组和会话。桌面端可切回原始工作区。若宿主接口不兼容，则保留原生列表。
+
+桌面桥接就绪后，派单直接交给 DSH 宿主。桌面关闭时，支持 SDK-Preset 的环境可以续派原生会话。旧版 headless 保留兼容能力。桌面端手动回复在会话中单独显示，不会触发派单回执。原生模式、审查权限和模型列表取决于实际执行环境。第三方模型需要在对应的 DSH 配置中可用。
+
+展开 **上下文** 可查看 DSH 上报的估算用量与上限。空闲时可手动压缩，运行中可排队或取消。收到新的用户输入后，过期的压缩请求会被拒绝。压缩可能消耗模型额度。使用支持的 DSH 原生压缩引擎时，Monitor 会按 Magpie 模型报告的输出预算限制默认摘要长度，并在默认预留空间过大时调整本次压缩预算。已配置的模型专用策略和独立摘要模型优先。切换失败时，请核对面板状态后再重试。
+
+升级后请自行重新加载 Monitor MCP 并重启 DSH 桌面端。变更桌面配置时，原文件备份位于 DSH_HOME/antigravity-monitor/backups。升级前，已有任务数据库的备份保存在 CODEX_HOME/antigravity-monitor-backups。备份可能含私人配置和会话信息，请妥善保管。
+
+普通任务默认执行一轮。要自动推进，可选择 **长期目标** 或在单笔 DSH 派单开头写 `/goal ` 加目标。需要支持原生目标服务的 DSH。默认最多 10 轮，定期回报默认关闭。设置分钟数后，事件模式会在原对话空闲时回报轮数和期间变更的文件，计时器模式在下一次检查时读取。若跨过多个周期，回执会合并尚未送达的文件变更，结束时补上剩余变更。达到上限会阻塞，恢复时可追加本对话配置的轮数。暂停和清除会停止后续轮次。最终回执包含目标状态和累计轮数。
 
 ### 按任务难度自动匹配思考强度
 
@@ -110,9 +145,9 @@ Monitor 使用内置的 `monitor-dispatch` 技能。安装器会保留独立的 
 > 💡 **语言切换 & Codex 桌面端常见疑问**：
 > - **面板中英切换**：首次打开默认简体中文。宽面板点顶栏 **Language / 语言**，窄侧栏点 **`⋯` → Language / 语言** 即可切英文，本机各对话共用且升级保留。
 > - **Windows 已装 Microsoft Store 版 Codex？** 直接安装 Monitor 即可。即使终端找不到 `codex` 命令，Monitor 也能自动查找桌面端自带的 CLI。在解压目录运行 `python install.py doctor`，可查看实际选用的路径和版本。
-> - **Windows 同时装了多个版本？** 读取模型和派单都优先使用最新的可用正式版。只有预发布版可用时，Monitor 会选用它。手动设置的 `ANTIGRAVITY_MONITOR_CODEX_PATH` 和自定义 PATH 入口优先。若手动指定的商店路径已失效，清除旧设置后重启 Monitor MCP。
+> - **同时装了多个版本？** 在 Windows、macOS 和 Linux 上，Monitor 会比较检测到的桌面端内置 CLI 和官方独立版。读取模型和派单都优先使用最新的可用正式版。只有预发布版可用时，Monitor 会选用它。手动设置的 `ANTIGRAVITY_MONITOR_CODEX_PATH` 和自定义 PATH 入口优先。若手动指定的商店路径已失效，清除旧设置后重启 Monitor MCP。
 > - **需要单独安装 CLI 时**，可参考 [Codex CLI 官方安装指南](https://developers.openai.com/codex/cli/)。
-> - **macOS 用户**：官方 `Codex.app` 自带内置 CLI，插件会自动探测。
+> - **macOS 和 Linux 用户**可运行 `python3 install.py doctor` 查看实际选用的 CLI。Monitor 会查找 `Codex.app` 内的 CLI，也能通过 Linux 的 `codex-desktop.desktop` 等启动项定位桌面端。
 > - **登录态与桌面端会话同步**：Monitor 复用本机 Codex 登录状态。派单通过 `codex app-server` 创建原生会话，可在 Codex 桌面端的对应项目或「Monitor 派单」分组里打开。
 
 <details>
@@ -306,6 +341,16 @@ npm run build   # 重新打包生成单文件 plugin/ui/app.html
 cd ..
 python -m unittest discover -s tests -v
 ```
+
+## Star 趋势
+
+<a href="https://www.star-history.com/?repos=Lyl101010%2Fantigravity-codex-monitor&type=date&legend=top-left">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/chart?repos=Lyl101010/antigravity-codex-monitor&type=date&theme=dark&legend=top-left" />
+    <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/chart?repos=Lyl101010/antigravity-codex-monitor&type=date&legend=top-left" />
+    <img alt="Star History Chart" src="https://api.star-history.com/chart?repos=Lyl101010/antigravity-codex-monitor&type=date&legend=top-left" />
+  </picture>
+</a>
 
 ## License
 

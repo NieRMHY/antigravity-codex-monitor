@@ -12,7 +12,7 @@
   .chat-header:has(.thread-meta .question-badge) { flex-wrap: wrap; }
   .chat-header:has(.route-control:not([hidden])) .thread-meta:has(.question-badge) {
     display: block;
-    order: 3;
+    order: 5;
     grid-column: 1 / -1;
     grid-row: 3;
     min-width: 0;

@@ -1,0 +1,12 @@
+# Drive the SDK-Preset host in-process so desktop and offline execution share
+# the same admission checks, preset mounting, projection and cancellation.
+- id: sdk-app-startup
+  disabled: true
+- id: schedule
+  disabled: true
+- id: sdk-jsonrpc-server
+  disabled: true
+- insert:
+    - id: monitor-native-runner
+      name: ./scripts/dsh-native.mjs
+      inject: [loader, sessionProjections, sessionQuery, sandboxPolicy, agents, sessions, agentDefaultModel, agentPresets, permissionPresets, workingDirectory, llm]
