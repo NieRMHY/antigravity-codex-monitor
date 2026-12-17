@@ -225,9 +225,11 @@ def open_codex_monitor(
         except (ValueError, OSError, sqlite3.Error) as exc:
             return _state_error(exc)
     try:
-        context = _panel_context(conversation_id, cwd)
+        # Modify by MHY, 未绑定打开面板时优先恢复待选执行器的 pending 首单
+        cid = conversation_id or routing.pending_conversation()
+        context = _panel_context(cid, cwd)
         state = _compact_state(session_id=session_id, dispatch_id=dispatch_id, opened_at_ms=int(time.time() * 1000),
-                               context=context or None, conversation=conversation_id, empty=not conversation_id)
+                               context=context or None, conversation=cid, empty=not cid)
     except Exception as exc:
         return _state_error(exc)
     sessions = state.get("sessions", [])
@@ -474,7 +476,8 @@ def get_codex_state(
         if refresh_executors:
             import executables
             executables.refresh()
-        cid = conversation_id or (routing.overview_conversation() if all_history else "")
+        # Modify by MHY, 未绑定面板在 all_history=False 时也恢复 pending 待选单
+        cid = conversation_id or (routing.overview_conversation() if all_history else routing.pending_conversation())
         context = _panel_context(cid, cwd) or {}
         scope = "" if all_history else cid
         limit = _state_limit(limit, scope)

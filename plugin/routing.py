@@ -1839,6 +1839,15 @@ def overview_conversation():
     return latest.conversation if latest else ""
 
 
+# Add by MHY, 未绑定侧栏在 all_history=False 时也恢复 pending 待选执行器首单
+def pending_conversation():
+    with connection() as db:
+        row = db.execute(
+            "SELECT conversation FROM jobs WHERE status='pending' ORDER BY created ASC, rowid ASC LIMIT 1"
+        ).fetchone() if db is not None else None
+        return row[0] if row else ""
+
+
 def context_state(conversation):
     return context_with_cli(conversation)[0]
 

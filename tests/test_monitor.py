@@ -932,6 +932,31 @@ class MonitorTests(unittest.TestCase):
         self.assertEqual(server.open_codex_monitor(conversation_id="new").structuredContent["default_codex_model"], "local/test")
         self.assertEqual(server.routing.overview_conversation(), "")
 
+    # Add by MHY, 回归验证未绑定面板在 all_history=False 时可自动恢复 pending 待选单
+    def test_unbound_panel_recovers_pending_choice_without_all_history(self):
+        server = self.load_server()
+        with patch.object(server.routing, "executable", side_effect=lambda name: sys.executable if name in ("codex", "dsh") else None):
+            submitted = server.open_codex_monitor(
+                conversation_id="chat-new",
+                dispatch_id="pend-1",
+                prompt="do work",
+                cwd=str(self.path),
+            ).structuredContent
+            self.assertEqual(submitted["pending_choice"]["dispatch_id"], "pend-1")
+
+            polled = server.get_codex_state(all_history=False).structuredContent
+            self.assertEqual(polled["conversation_id"], "chat-new")
+            self.assertEqual(polled["pending_choice"]["dispatch_id"], "pend-1")
+
+            reopened = server.open_codex_monitor().structuredContent
+            self.assertEqual(reopened["conversation_id"], "chat-new")
+            self.assertEqual(reopened["pending_choice"]["dispatch_id"], "pend-1")
+
+            server.cancel_pending_dispatch("pend-1", conversation_id="chat-new")
+            cleared = server.get_codex_state(all_history=False).structuredContent
+            self.assertIsNone(cleared["pending_choice"])
+            self.assertEqual(cleared["sessions"], [])
+
     def test_open_panel_supplies_selected_project_to_first_model_lookup(self):
         import asyncio
         server = self.load_server()
