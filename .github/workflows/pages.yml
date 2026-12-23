@@ -9,26 +9,27 @@ on:
       - .github/workflows/pages.yml
   workflow_dispatch:
 
-permissions:
-  contents: read
-  pages: write
-  id-token: write
+permissions: {}
 
 concurrency:
   group: pages
   cancel-in-progress: false
 
 jobs:
-  deploy:
+  build:
     runs-on: ubuntu-latest
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
+    permissions:
+      contents: read
+      actions: read
+    env:
+      # Re-running all jobs keeps the run ID but increments the attempt.
+      PAGES_ARTIFACT: github-pages-${{ github.run_id }}-${{ github.run_attempt }}
+    outputs:
+      artifact_name: ${{ steps.ready.outputs.artifact_name }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6.0.0
       - name: Assemble demo site
         run: |
           mkdir -p _site
@@ -57,7 +58,46 @@ jobs:
           </html>
           HTML
       - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
+        id: upload
         with:
+          name: ${{ env.PAGES_ARTIFACT }}
           path: _site
+      - name: Wait for the uploaded Pages artifact to be discoverable
+        id: ready
+        timeout-minutes: 3
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARTIFACT_ID: ${{ steps.upload.outputs.artifact_id }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          : "${ARTIFACT_ID:?Pages upload returned no artifact ID}"
+          endpoint="repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?name=$PAGES_ARTIFACT"
+          for delay in 0 2 4 8 16 30; do
+            sleep "$delay"
+            if found=$(gh api "$endpoint" --jq '.artifacts | if length == 1 and .[0].expired == false and .[0].size_in_bytes > 0 then .[0].id else empty end') &&
+               [[ "$found" == "$ARTIFACT_ID" ]]; then
+              echo "artifact_name=$PAGES_ARTIFACT" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          done
+          echo "::error::Could not confirm $PAGES_ARTIFACT (ID $ARTIFACT_ID) in run $GITHUB_RUN_ID"
+          exit 1
+
+  deploy:
+    # A deployment-only retry must reuse the successful build's artifact name.
+    needs: build
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6.0.0
       - uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
         id: deployment
+        with:
+          artifact_name: ${{ needs.build.outputs.artifact_name }}

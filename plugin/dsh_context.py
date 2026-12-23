@@ -6,7 +6,6 @@ import subprocess
 import tempfile
 import uuid
 from functools import lru_cache
-from pathlib import Path
 
 import codex_context
 import dsh_groups
@@ -20,7 +19,7 @@ def _load(path, stamp):
     return json.loads(path.read_bytes())
 
 
-def live(owner, sid):
+def live(owner, sid, *, requests=None):
     if not re.fullmatch(r"session-[\w-]{1,128}", sid or ""):
         return {}
     p = dsh_groups.home() / "antigravity-monitor/live" / (sid + ".json")
@@ -43,6 +42,18 @@ def live(owner, sid):
             or type(data.get("updated", 0)) is not int
         ):
             return {}
+        if requests is not None:
+            # Native snapshots can span several chats. An external message
+            # following another chat's request belongs to that segment too.
+            visible = []
+            own = True
+            for entry in events:
+                rid = entry.get("request")
+                if rid and (rid.startswith("monitor-") or rid in requests):
+                    own = rid in requests
+                if own:
+                    visible.append(entry)
+            return dict(data, turns=visible)
         return data
     except (OSError, ValueError):
         pass
@@ -64,8 +75,8 @@ def external_boundary(snapshot, row, request_id):
 
 def merge(group, sid, traces):
     did, row, turn = group[-1]
-    snapshot = live(row["conversation"], sid)
     seen = {traces[did].get("dsh_request") for did, _, _ in group}
+    snapshot = live(row["conversation"], sid, requests=seen)
     # A late native receipt may repair a disconnected display, never trigger a second prompt.
     last = traces[did]
     events = snapshot.get("turns", [])
@@ -110,7 +121,8 @@ def merge(group, sid, traces):
         and not turn.get("dsh_observed")
     ):
         turn["dsh_delivery"] = "unknown"
-        turn["can_continue"] = False
+        # Never replay automatically. A deliberate new reply still goes through the
+        # native busy/lease checks, even if a previous connection lost its receipt.
         turn.pop("compact_action", None)
     if snapshot.get("pressure") and snapshot.get("updated", 0) > (turn.get("dsh_context") or {}).get(
         "updated_ms", 0
@@ -154,7 +166,7 @@ def request(owner, did, sid, tid, action):
         head = routing.native_session_head(db, "dsh", sid)
         trace = json.loads(row["trace"]) if row else {}
         expected = trace.get("dsh_request")
-        snapshot = live(owner, sid)
+        snapshot = live(owner, sid, requests={expected})
         boundary = external_boundary(snapshot, row, expected) if row and action == "start" else None
         if boundary:
             expected += "-" + str(boundary)
@@ -209,24 +221,22 @@ def run(did, ticket):
         head = routing.native_session_head(db, "dsh", sid)
         trace = json.loads(row["trace"])
     try:
-        if not head or head["id"] != did or not trace.get("dsh_end_seq"):
+        if row["status"] != "completed" or not head or head["id"] != did or not trace.get("dsh_end_seq"):
             raise ValueError(localize("会话已更新，请在最新任务中压缩"))
         job = dict(row)
         job.update(
             resume=sid,
             cwd=trace["workdir"],
             prompt="",
-            dsh_options=dict(group="project") if trace.get("dsh_origin") != trace["workdir"] else {},
+            dsh_options=dict(native_origin=trace.get("dsh_origin"), group="project"),
         )
         env = routing.codex_environment()
         with tempfile.TemporaryDirectory() as tmp:
             args, body = dsh_native.prepare(job, {}, tmp, env, action="compact")
             data = json.loads(body)
-            data.update(
-                afterSeq=item.get("afterSeq", trace["dsh_end_seq"]),
-                origin=trace.get("dsh_origin") or job["cwd"],
-            )
-            data["worktree"] = Path(data["origin"]) != Path(data["cwd"])
+            # prepare() has already checked the latest binding, including a
+            # completed migration that supersedes the historical trace.
+            data["afterSeq"] = item.get("afterSeq", trace["dsh_end_seq"])
             proc = subprocess.run(
                 args,
                 cwd=job["cwd"],

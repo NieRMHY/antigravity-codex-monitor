@@ -36,7 +36,16 @@ def load(name, path):
 class MonitorTests(unittest.TestCase):
     def setUp(self):
         # Keep plain test workspaces outside the source Git repository, on the same drive.
-        self.temp = tempfile.TemporaryDirectory(dir=ROOT.parent)
+        parent = ROOT.parent
+        if any((p / '.git').exists() for p in (parent, *parent.parents)):
+            # A nested checkout still has an enclosing worktree. The launch
+            # fixtures use a stub git and must not inherit that repository.
+            temp = Path(tempfile.gettempdir()).resolve()
+            if temp.drive == ROOT.drive and not any((p / '.git').exists() for p in (temp, *temp.parents)):
+                parent = temp
+            else:
+                parent = next(p.parent for p in reversed((parent, *parent.parents)) if (p / '.git').exists())
+        self.temp = tempfile.TemporaryDirectory(dir=parent)
         self.path = Path(self.temp.name)
         home = patch.object(Path, "home", return_value=self.path)
         home.start()
@@ -830,7 +839,11 @@ class MonitorTests(unittest.TestCase):
                 self.assertEqual(title, 'Poll Codex State')
                 self.assertTrue(description)
                 self.assertEqual(meta, {'ui': {'visibility': ['app']}})
-                for name in ("export_monitor_logs","list_dsh_workspaces","control_dsh_goal","save_new_chat_models", "save_global_defaults", "save_workspace_mode", "save_dsh_model_settings", "save_codex_model_settings", "set_codex_model_policy", "set_default_codex_model", "set_next_codex_effort", "cancel_pending_dispatch", "get_monitor_text", "compact_codex_context","compact_dsh_context","organize_dsh_history","approve_dsh_action"):
+                for name in ("list_dsh_workspaces", "manage_dsh_workspace"):
+                    self.assertEqual(server.mcp.tools[name][2]["ui"]["visibility"], ["model", "app"])
+                for name in ("list_dsh_sessions", "read_dsh_session"):
+                    self.assertIn(name, server.mcp.tools)
+                for name in ("export_monitor_logs","configure_dsh_project","copy_dsh_project_memory","control_dsh_goal","save_new_chat_models", "save_global_defaults", "save_workspace_mode", "save_dsh_model_settings", "save_codex_model_settings", "set_codex_model_policy", "set_default_codex_model", "set_next_codex_effort", "cancel_pending_dispatch", "get_monitor_text", "compact_codex_context","compact_dsh_context","approve_dsh_action"):
                     self.assertEqual(server.mcp.tools[name][2], {"ui": {"visibility": ["app"]}})
                 for name in ("continue_monitor_dispatch", "steer_monitor_dispatch", "cancel_monitor_dispatch", "list_dsh_models", "list_codex_models"):
                     self.assertEqual(server.mcp.tools[name][2], {"ui": {"visibility": ["model", "app"]}})
@@ -841,7 +854,14 @@ class MonitorTests(unittest.TestCase):
     def test_mcp_tool_input_schema_metadata(self):
         server = load('monitor_server_schema', ROOT/'plugin/server.py')
         tools = asyncio.run(server.mcp.list_tools())
-        self.assertEqual(len(tools), 36)
+        self.assertEqual(len(tools), 41)
+        control = next(t for t in tools if t.name=="control_dsh_watch")
+        self.assertEqual(control.model_dump(by_alias=True)["_meta"]["ui"]["visibility"],["app"])
+        by_name = {t.name: t.model_dump(by_alias=True)["inputSchema"]["properties"] for t in tools}
+        self.assertNotIn("organize_dsh_history", by_name)
+        self.assertNotIn("regroup_history", by_name["save_global_defaults"])
+        for field in ("bundle", "local_files"):
+            self.assertIs(by_name["copy_dsh_project_memory"][field]["default"], True)
         for tool in tools:
             wire = tool.model_dump(by_alias=True)
             with self.subTest(tool=wire['name']):
@@ -891,34 +911,13 @@ class MonitorTests(unittest.TestCase):
             self.assertTrue(server.save_global_defaults(chat_workspace_mode="in-place").isError)
             self.assertEqual(server.open_codex_monitor(conversation_id="other").structuredContent["workspace_mode"], "auto")
 
-    def test_regroup_history_mcp_v2_alias(self):
-        with patch.dict(sys.modules, self.server_modules(sdk="mcp.server")):
-            server = load("monitor_server", ROOT/"plugin/server.py")
-            with patch.object(server.routing, "executable", return_value=sys.executable), patch("dsh_history.enqueue", return_value=2):
-                response = server.save_global_defaults(dsh_defaults={"group":"project"}, regroup_history=True)
-                self.assertFalse(response.is_error)
-                self.assertEqual(response.structured_content["history_queued"], 2)
-
-    def test_regroup_history_is_one_time_and_explicit(self):
-        server = self.load_server()
-        with patch.object(server.routing, "executable", return_value=sys.executable), patch("dsh_history.enqueue",return_value=3) as queue:
-            save = server.save_global_defaults
-            self.assertTrue(save(dsh_defaults={"group":"named","name":"test"},regroup_history=True).isError)
-            self.assertTrue(save(chat_dsh={"group":"project"},regroup_history=True).isError)
-            self.assertTrue(save(conversation_id='chat',dsh_defaults={"group":"project"},chat_dsh={"group":"project"},regroup_history=True).isError)
-            self.assertFalse(getattr(save(dsh_defaults={"group":"project"}),"isError",False))
-            queue.assert_not_called()
-            response=save(conversation_id='chat',chat_dsh={"group":"project"},regroup_history=True,cwd=str(self.path))
-            self.assertFalse(getattr(response,"isError",False))
-            queue.assert_called_once_with('chat',str(self.path))
-            self.assertEqual(response.structuredContent['history_queued'],3)
-            self.assertNotIn('regroup_history',response.structuredContent['dsh_options'])
-            queue.reset_mock()
-            response=save(dsh_defaults={"group":"project"},regroup_history=True)
-            self.assertFalse(getattr(response,"isError",False))
-            queue.assert_called_once_with()
-            self.assertEqual(response.structuredContent['history_queued'],3)
-            self.assertNotIn('regroup_history',response.structuredContent['dsh_defaults'])
+    def test_global_defaults_cannot_enqueue_virtual_history(self):
+        for sdk in ("mcp.server", "mcp.server.fastmcp"):
+            with self.subTest(sdk=sdk), patch.dict(sys.modules, self.server_modules(sdk=sdk)):
+                server = load("monitor_server", ROOT/"plugin/server.py")
+                self.assertFalse(hasattr(server, "organize_dsh_history"))
+                with self.assertRaises(TypeError):
+                    server.save_global_defaults(dsh_defaults={"group":"project"}, regroup_history=True)
 
     def test_unbound_panel_opens_polls_and_saves_without_a_job(self):
         server = self.load_server()
@@ -1224,7 +1223,10 @@ if sys.argv[1] != 'child':
                 workers.append(process)
             return process
 
+        # The worker is a separate Python process. A mocked Path.home() here
+        # cannot prevent it from connecting to a live desktop bridge.
         with patch.dict(os.environ, ANTIGRAVITY_MONITOR_DSH_PATH=str(cli),
+                        DSH_HOME=str(self.path / "dsh-home"),
                         ANTIGRAVITY_MONITOR_CODEX_PATH=str(self.path/"missing"),
                         DSH_TEST_PYTHON=sys.executable, DSH_TEST_FIXTURE=str(fixture)), patch.object(subprocess, "Popen", launch):
             try:
@@ -1500,10 +1502,11 @@ if sys.argv[1] != 'child':
             installer.install(args)
             self.assertEqual(json.loads((target/'mcp_config.json').read_text(encoding='utf-8')), config)
             fake = self.path/'fake.py'
-            panel_names = ["export_monitor_logs","list_dsh_workspaces","control_dsh_goal","save_new_chat_models", "save_global_defaults", "save_workspace_mode", "save_dsh_model_settings", "save_codex_model_settings", "set_codex_model_policy", "set_default_codex_model", "set_next_codex_effort", "cancel_pending_dispatch", "get_monitor_text", "manage_codex_cli_update", "compact_codex_context","compact_dsh_context","organize_dsh_history","approve_dsh_action"]
+            panel_names = ["export_monitor_logs","configure_dsh_project","copy_dsh_project_memory","control_dsh_goal","save_new_chat_models", "save_global_defaults", "save_workspace_mode", "save_dsh_model_settings", "save_codex_model_settings", "set_codex_model_policy", "set_default_codex_model", "set_next_codex_effort", "cancel_pending_dispatch", "get_monitor_text", "manage_codex_cli_update", "compact_codex_context","compact_dsh_context","approve_dsh_action"]
             tools = [{"name": name} for name in ("open_codex_monitor", "get_codex_state", "get_dispatch_status", "get_monitor_events",
                      "cancel_monitor_dispatch", "delete_monitor_chat", "check_monitor_update", "install_monitor_update",
                      "dismiss_monitor_upgrade", "confirm_monitor_dispatch", "continue_monitor_dispatch", "steer_monitor_dispatch",
+                     "list_dsh_sessions", "read_dsh_session", "list_dsh_workspaces", "manage_dsh_workspace",
                      "reply_to_monitor_question", "set_monitor_executor", "set_codex_dispatch_speed", "list_dsh_models", "list_codex_models")]
             tools.extend({"name": name, "_meta": {"ui": {"visibility": ["app"]}}} for name in panel_names)
             listing = fake.with_suffix(".json")
@@ -1676,7 +1679,7 @@ for line in sys.stdin:
 
     def test_static_and_shell_syntax(self):
         manifest = json.loads((ROOT/'plugin/plugin.json').read_text(encoding='utf-8'))
-        self.assertEqual(manifest['version'],'2.8.5')
+        self.assertEqual(manifest['version'],'2.8.10')
         ps = (ROOT/'plugin/scripts/run-codex.ps1').read_text(encoding='utf-8')
         sh = (ROOT/'plugin/scripts/run-codex.sh').read_bytes().decode('utf-8')
         self.assertNotIn('\r', sh)
@@ -2194,7 +2197,7 @@ function fixture({ web = false, search = '', controls = false } = {}) {
   }
   const bridge = { connect: async () => {}, close: async () => {}, getHostContext: () => ({}), callServerTool: (args) => new Promise((resolve) => requests.push({ args, resolve })) };
   for (const id of ['release-update','release-message','release-toast','release-action','major-upgrade','major-title','major-message','major-dismiss','check-update-btn','menu-check-update']) nodes[id] = {};
-  for (const id of ['release-current','release-title','release-link','release-empty','release-major','release-later','release-install']) nodes[id] = {};
+  for (const id of ['release-current','release-title','release-link','release-empty','release-major','release-later','release-install','cli-skip']) nodes[id] = {};
   nodes['release-dialog'] = {open:false, showModal() { this.open = true; }, close() { this.open = false; }};
   nodes['release-notes'] = {replaceChildren(...items) { this.items = items; }};
   const window = {addEventListener(){}, clearTimeout(){}, setTimeout(_fn, delay){intervals.push(delay);return 0}, setInterval: (_fn, delay) => intervals.push(delay)};

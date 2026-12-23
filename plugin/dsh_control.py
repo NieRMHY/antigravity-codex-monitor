@@ -13,6 +13,8 @@ import uuid
 
 if __name__ == "__main__":
     sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import runpy
+    runpy.run_path(str(Path(__file__).resolve().with_name("monitor_source.py")))["use_source"]()
 from monitor_language import localize
 import dispatch_log
 

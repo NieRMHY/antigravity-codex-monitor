@@ -13,8 +13,12 @@ import tempfile
 import threading
 import time
 
+if __name__ == "__main__":
+    import runpy
+    runpy.run_path(str(Path(__file__).resolve().parent / "plugin" / "monitor_source.py"))["use_source"]()
+
 from plugin.monitor_language import active_language, localize, use_language
-from plugin import dsh_groups, updates
+from plugin import dsh_groups, install_recovery, updates
 from plugin.dispatch_log import retry_sharing, worker_alive
 from plugin.codex_paths import codex_home, dsh_home, monitor_env, monitor_connection
 
@@ -147,9 +151,40 @@ def read_install_config(target):
 
 
 PACKAGE_FILES = '.monitor-package-files.json'
+PROFILE_FILE = ".monitor-managed-desktop.json"
 
 
-def stale_package_files(staged, target, protected):
+def desktop_ownership(target):
+    marker = target / PROFILE_FILE
+    if not marker.is_file() or marker.is_symlink():
+        return None
+    raw = json.loads(marker.read_bytes())
+    if not isinstance(raw, dict) or raw.get("plugin") != str(target):
+        return None
+    home = Path(raw["home"])
+    return home if home.is_absolute() and home.resolve() == home else None
+
+
+def retire_desktop(target, previous, current):
+    if previous is None or previous == current:
+        return None
+    try:
+        change = dsh_groups.desktop_change(target, enable=False, data_home=previous)
+        if change:
+            # Only remove a canonical registration owned by this installation.
+            expected = target.as_posix() + "/desktop-bridge/"
+            if expected.encode() in (change[1] or b"") and change[1] != change[2]:
+                dsh_groups.publish_desktop(change)
+                return None
+            if not dsh_groups.has_registration(change[1]):
+                return None
+    except (OSError, ValueError, RuntimeError):
+        pass
+    return localize("已保留旧 DSH 配置，请核对该目录中的 Monitor 桥接：{0}", previous)
+
+
+
+def stale_package_files(staged, target, protected, *, retain_bridge=False):
     previous = target / PACKAGE_FILES
     paths = json.loads(previous.read_text(encoding='utf-8')) if previous.is_file() else []
     if not isinstance(paths, list) or not all(isinstance(name, str) for name in paths):
@@ -162,6 +197,8 @@ def stale_package_files(staged, target, protected):
         if rel.is_absolute() or '..' in rel.parts or dest.resolve() != dest or dest == target:
             raise ValueError(localize('插件目录中存在意外的链接路径：{0}', rel))
         if any(dest.is_relative_to(home) or home.is_relative_to(dest) for home in protected):
+            continue
+        if retain_bridge and rel.parts[0] == dsh_groups.DESKTOP_DIR:
             continue
         if rel.suffix == '.py':
             folders.add(dest.parent)
@@ -233,10 +270,34 @@ def backup_ledger(home, version):
         raise
 
 
+def validate_runtime(root):
+    if not updates.installed_version(root):
+        raise ValueError(localize("安装包中的插件名称或版本不匹配"))
+    missing = updates.missing_runtime(root)
+    if missing:
+        raise ValueError(f"Incomplete Monitor package: {missing}")
+    for name in updates.RUNTIME_FILES:
+        path = root / name
+        if name.endswith(".py"):
+            try:
+                compile(path.read_bytes(), str(path), "exec", dont_inherit=True)
+            except SyntaxError as error:
+                raise ValueError(f"Invalid Monitor module: {name}") from error
+        elif name.endswith(".json") and not isinstance(json.loads(path.read_bytes()), dict):
+            raise ValueError(f"Invalid Monitor JSON: {name}")
+    if b"<html" not in (root / "ui/app.html").read_bytes().lower():
+        raise ValueError(localize("面板资源无效"))
+
+
 def install(args):
     target = check_target(args.target_dir)
     target.parent.mkdir(parents=True, exist_ok=True)
     with updates.install_lock(target):
+        if target.exists() and not install_recovery.pending(target):
+            require_owned_plugin(target)
+        validate_runtime(ROOT / "plugin")
+        if target == DEFAULT_TARGET.resolve() and target.name == PLUGIN_NAME:
+            install_recovery.resume_locked(target, repair=bool(args.force and not getattr(args, "update_from", None)))
         if target.exists() and (args.force or retained_install(target)):
             require_owned_plugin(target)
             config = read_install_config(target)
@@ -300,36 +361,8 @@ def ensure_log_reader(python):
 
 
 def configure_followup_sidecar(target, mode):
-    # Only installations in the App's discovery directory own a host sidecar entry.
-    if target.parent != DEFAULT_TARGET.resolve().parent or target.name != PLUGIN_NAME or mode == 'timer':
-        return
-    path = target.parent.parent / 'config.json'
-    key = target.name + '/followup'
-    for _ in range(5):
-        original = path.read_bytes() if path.exists() else None
-        config = json.loads(original.decode('utf-8-sig')) if original is not None else {}
-        if not isinstance(config, dict) or not isinstance(config.setdefault('sidecars', {}), dict):
-            raise ValueError('Invalid Antigravity sidecar configuration')
-        entry = config['sidecars'].setdefault(key, {})
-        if not isinstance(entry, dict):
-            raise ValueError('Invalid Monitor sidecar configuration')
-        if 'enabled' in entry:  # This includes a user's explicit opt-out.
-            return
-        entry['enabled'] = True
-        fd, name = tempfile.mkstemp(prefix='.monitor-sidecar-', dir=path.parent)
-        try:
-            with os.fdopen(fd, 'w', encoding='utf-8') as stream:
-                json.dump(config, stream, indent=2, ensure_ascii=False)
-                stream.write('\n')
-            if path.exists():
-                shutil.copymode(path, name)
-            if (path.read_bytes() if path.exists() else None) != original:
-                continue
-            retry_sharing(os.replace, name, path)
-            return
-        finally:
-            Path(name).unlink(missing_ok=True)
-    raise RuntimeError('Antigravity configuration changed during installation. Retry the update.')
+    if target == DEFAULT_TARGET.resolve() and target.name == PLUGIN_NAME and mode != 'timer':
+        install_recovery.ensure_sidecar(target)
 
 
 def install_locked(args, target, config=None, *, protected=()):
@@ -349,6 +382,7 @@ def install_locked(args, target, config=None, *, protected=()):
     config_file = target / 'mcp_config.json'
     if config is None:
         config = json.loads(config_file.read_text(encoding='utf-8-sig')) if config_file.is_file() else {}
+    source_config = json.loads(json.dumps(config))
     servers = config.setdefault('mcpServers', {})
     connection = monitor_connection(config)
     monitor = servers.setdefault(connection, {})
@@ -399,7 +433,10 @@ def install_locked(args, target, config=None, *, protected=()):
                                                 os.environ.get('ANTIGRAVITY_MONITOR_FOLLOWUP_MODE', 'auto'))
     service_env = monitor_env(monitor, target)
     desktop_home = dsh_home(service_env, cwd=target, resolve=False)
-    change = dsh_groups.desktop_change(target, data_home=desktop_home) if target == DEFAULT_TARGET.resolve() else None
+    change = None
+    previous_home = desktop_ownership(target) if app_install else None
+    live_desktop = False
+    first_registration = False
     def finish():
         if expected:
             verify(argparse.Namespace(target_dir=target, python=py['path'], panel_only=True))
@@ -411,12 +448,29 @@ def install_locked(args, target, config=None, *, protected=()):
                 if change[1] is None:
                     change[0].unlink()
                 else:
-                    dsh_groups.atomic_write(change[0], change[1])
+                    dsh_groups.atomic_write(change[0], change[1], expected=change[2])
             raise
 
-    with tempfile.TemporaryDirectory(dir=target.parent, prefix=f'.{target.name}-') as staging:
+    # Antigravity watches the plugins directory. A staged manifest there can
+    # trigger a reload before the real installation is ready.
+    staging_parent = target.parent.parent if app_install and target.parent.name == 'plugins' else target.parent
+    with tempfile.TemporaryDirectory(dir=staging_parent, prefix=f'.{target.name}-') as staging:
         staged = Path(staging)/'plugin'
         shutil.copytree(ROOT/'plugin', staged, ignore=shutil.ignore_patterns('__pycache__', '*.pyc'))
+        if target == DEFAULT_TARGET.resolve() and (desktop_home/'profiles/desktop').is_dir():
+            revision = dsh_groups.stage_desktop_bridge(staged)
+            change = dsh_groups.desktop_change(target, data_home=desktop_home, revision=revision)
+            first_registration = bool(change and not dsh_groups.has_registration(change[1]))
+            if (first_registration and previous_home in (None, desktop_home)
+                    and (target / dsh_groups.DESKTOP_DIR / 'revision').is_file()):
+                # A previous managed profile now has no entry. Respect removal.
+                change = None
+                first_registration = False
+            if change:
+                (staged / PROFILE_FILE).write_text(json.dumps(dict(plugin=str(target), home=str(desktop_home))))
+            elif previous_home is not None:
+                shutil.copy2(target / PROFILE_FILE, staged / PROFILE_FILE)
+            live_desktop = bool(dsh_groups.bridge_descriptor(desktop_home))
         # Keep the legacy name available only if it isn't already registered by
         # the user. The real Monitor workflow always has its own stable name.
         if info['standalone_skill_conflict']:
@@ -459,10 +513,22 @@ def install_locked(args, target, config=None, *, protected=()):
         hooks_path.write_text(json.dumps(hooks, indent=2)+'\n', encoding='utf-8')
         if os.name != 'nt':
             (staged/'scripts/run-codex.sh').chmod(0o755)
+        validate_runtime(staged)
         backup = None
         if target.exists():
             require_owned_plugin(target)
-            if protected or retained_install(target):
+            if app_install and not retained_install(target):
+                # Exercise the complete package before creating the recovery
+                # record. A killed verifier leaves the live installation intact.
+                if expected:
+                    verify(argparse.Namespace(target_dir=staged, python=py['path'], panel_only=True))
+                if read_install_config(target) != source_config:
+                    raise ValueError("Monitor settings changed during installation. Retry the update.")
+                if policy.is_file() and not policy.is_symlink():
+                    shutil.copy2(policy, staged / policy.name)
+                stale = stale_package_files(staged, target, protected, retain_bridge=not change)
+                install_recovery.install(target, staged, stale, protected, change, service_env.get('ANTIGRAVITY_MONITOR_FOLLOWUP_MODE') != 'timer')
+            elif protected or retained_install(target):
                 replace_locked_install(staged, target, finish, protected)
                 (target / RETAINED_MANIFEST).unlink(missing_ok=True)
             else:
@@ -490,7 +556,14 @@ def install_locked(args, target, config=None, *, protected=()):
         if backup:
             shutil.rmtree(backup)
     grouped = bool(change)
-    if grouped:
+    if grouped and previous_home != desktop_home:
+        warning = retire_desktop(target, previous_home, desktop_home) or warning
+    # Hold the existing dispatch gate through the desktop's configuration reload.
+    # Disabled HMR is a supported setting. Keep the new registration for next boot.
+    if grouped and live_desktop and not dsh_groups.wait_for_revision(desktop_home, revision):
+        warning = localize("Monitor 已安装，DSH 尚未加载新版桥接。请重启 DSH 桌面端。")
+    # Rotating a bridge entry must not rename historical workspaces.
+    if first_registration:
         try:
             subprocess.run([py['path'], str(target / 'workspace_names.py')], check=True, env=service_env, cwd=target)
         except (OSError, subprocess.SubprocessError) as exc:
@@ -500,11 +573,13 @@ def install_locked(args, target, config=None, *, protected=()):
 
 def verify(args):
     target = check_target(args.target_dir)
+    validate_runtime(target)
     config = json.loads((target/'mcp_config.json').read_text(encoding='utf-8-sig'))
     entry = config['mcpServers'][monitor_connection(config)]
     command = args.python or entry['command']
-    cmd = [command] + [x.replace('${PLUGIN_ROOT}', str(target)) for x in entry['args']]
-    env = {**monitor_env(entry, target), 'ANTIGRAVITY_MONITOR_VERIFY_READ_ONLY': '1'}
+    cmd = [command] + [x.replace('${PLUGIN_ROOT}', str(target)) for x in entry['args'] if x != '--enable-http']
+    env = {**monitor_env(entry, target), 'ANTIGRAVITY_MONITOR_VERIFY_READ_ONLY': '1',
+           'PYTHONDONTWRITEBYTECODE': '1', 'CODEX_MONITOR_ENABLE_HTTP': '0'}
     proc = subprocess.Popen(cmd, env=env, cwd=target, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, encoding='utf-8', bufsize=1)
     responses = queue.Queue()
     def read():
@@ -537,11 +612,12 @@ def verify(args):
         tools = request(2,'tools/list',{})
         listed = {tool['name']: tool for tool in tools['tools']}
         names = set(listed)
-        panel_tools = {'export_monitor_logs', 'list_dsh_workspaces', 'control_dsh_goal', 'save_new_chat_models', 'save_global_defaults', 'save_workspace_mode',
+        panel_tools = {'export_monitor_logs', 'configure_dsh_project', 'copy_dsh_project_memory', 'control_dsh_goal', 'save_new_chat_models', 'save_global_defaults', 'save_workspace_mode',
                        'save_dsh_model_settings', 'save_codex_model_settings', 'set_codex_model_policy', 'set_default_codex_model', 'set_next_codex_effort',
-                       'cancel_pending_dispatch', 'get_monitor_text', 'manage_codex_cli_update', 'compact_codex_context','compact_dsh_context','organize_dsh_history','approve_dsh_action'}
+                       'cancel_pending_dispatch', 'get_monitor_text', 'manage_codex_cli_update', 'compact_codex_context','compact_dsh_context','approve_dsh_action'}
         required = {'open_codex_monitor', 'get_codex_state', 'get_dispatch_status', 'get_monitor_events', 'cancel_monitor_dispatch', 'delete_monitor_chat',
                     'confirm_monitor_dispatch', 'continue_monitor_dispatch', 'steer_monitor_dispatch', 'reply_to_monitor_question', 'set_monitor_executor', 'set_codex_dispatch_speed',
+                    'list_dsh_sessions', 'read_dsh_session', 'list_dsh_workspaces', 'manage_dsh_workspace',
                     'list_dsh_models', 'list_codex_models', 'check_monitor_update', 'install_monitor_update', 'dismiss_monitor_upgrade'} | panel_tools
         invalid = [name for name in names if len("mcp_antigravity-codex-monitor_monitor_" + name) > 64]
         if invalid:
@@ -584,6 +660,8 @@ def uninstall(args):
     if not target.exists():
         return {'uninstalled':str(target), 'warning':None}
     with updates.install_lock(target):
+        if target == DEFAULT_TARGET.resolve() and target.name == PLUGIN_NAME:
+            install_recovery.resume_locked(target, repair=True)
         return uninstall_locked(target)
 
 
@@ -602,6 +680,9 @@ def uninstall_locked(target):
                 desktop_home = dsh_home(monitor_env(entry, target), cwd=target, resolve=False)
                 try:
                     change = dsh_groups.desktop_change(target, enable=False, data_home=desktop_home)
+                    warning = retire_desktop(target, desktop_ownership(target), desktop_home)
+                    if not change and (desktop_home / "profiles/desktop/cordis.patch.yml").exists():
+                        warning = localize("已保留旧 DSH 配置，请核对该目录中的 Monitor 桥接：{0}", desktop_home)
                 except ValueError as exc:
                     warning = localize("已保留原 DSH 配置，请手动移除 antigravity-monitor workspace groups 分组段。{0}", exc)
             with tempfile.TemporaryDirectory(dir=target.parent, prefix=f'.{target.name}-uninstall-') as staging:

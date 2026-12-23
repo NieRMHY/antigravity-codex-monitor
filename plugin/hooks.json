@@ -2,7 +2,7 @@
   "monitor-conversation": {
     "PreToolUse": [
       {
-        "matcher": "^call_mcp_tool$|(^|.*(antigravity.codex.monitor|monitor)[_.:/-]+)(set_monitor_executor|get_dispatch_status|continue_monitor_dispatch|reply_to_monitor_question|open_codex_monitor)$",
+        "matcher": "^call_mcp_tool$|(^|.*(antigravity.codex.monitor|monitor)[_.:/-]+)(set_monitor_executor|get_dispatch_status|continue_monitor_dispatch|reply_to_monitor_question|steer_monitor_dispatch|cancel_monitor_dispatch|open_codex_monitor)$",
         "hooks": [
           {
             "type": "command",

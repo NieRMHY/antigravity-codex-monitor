@@ -3,6 +3,7 @@
   "description": "Deliver dispatch results and pending questions to their original chat.",
   "command": "python3",
   "args": [
+    "-B",
     "../../event_followup.py"
   ],
   "restart_policy": "on-failure"

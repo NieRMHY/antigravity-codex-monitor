@@ -13,6 +13,9 @@ import time
 import uuid
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+if __name__ == "__main__":
+    import runpy
+    runpy.run_path(str(Path(__file__).resolve().parents[1] / "monitor_source.py"))["use_source"]()
 from monitor_language import localize
 import dispatch_log as ledger
 from executables import codex_command

@@ -84,6 +84,16 @@ class QuestionBridge:
             os.replace(tmp, self.dir / f"ans-{qid}.json")
 
 
+def steer_key(value):
+    # Keep legacy lowercase filenames. Mixed case and very long IDs need a
+    # disjoint namespace on case-insensitive volumes.
+    import hashlib
+    escaped = quote(value, safe="")
+    if value != value.lower() or len(escaped) > 145:
+        return "_" + hashlib.sha256(value.encode()).hexdigest()
+    return escaped
+
+
 class SteerBridge:
     def __init__(self, directory, job):
         self.dir = Path(directory)
@@ -97,7 +107,7 @@ class SteerBridge:
         changed = False
         for steer_id in list(self.pending):
             steer = self.pending[steer_id]
-            safe_id = quote(steer_id, safe="-_.!~*'()")
+            safe_id = steer_key(steer_id)
             ack_path = self.dir / ("sack-" + safe_id + ".json")
             ack = read_record(ack_path)
             if (ack.get("steer_id") == steer_id and ack.get("attempt_id") == attempt
@@ -116,9 +126,9 @@ class SteerBridge:
             if not steer:
                 break
             steer_id = steer["steer_id"]
-            safe_id = quote(steer_id, safe="-_.!~*'()")
+            safe_id = steer_key(steer_id)
             self.pending[steer_id] = steer
-            payload = dict(steer_id=steer_id, attempt_id=attempt, session_id=session,
+            payload = dict(steer_id=steer_id, attempt_id=attempt, session_id=session, sequence=steer["sequence"],
                            message=steer["message"], delivery_mode=steer["delivery_mode"])
             tmp = self.dir / f"steer-{safe_id}.tmp"
             tmp.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")

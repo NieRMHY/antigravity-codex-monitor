@@ -1,5 +1,5 @@
 import { watch } from 'node:fs';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { readdir, readFile, rename, unlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
@@ -64,6 +64,7 @@ export function watchSteer(ctx,dir,attempt,rootAgent,rpcId) {
     draining = true;
     try {
       const names = (await readdir(dir)).filter(n => n.startsWith('steer-') && n.endsWith('.json')).sort();
+      const messages = [];
       for (const name of names) {
         const file = join(dir, name);
         let rec;
@@ -77,22 +78,29 @@ export function watchSteer(ctx,dir,attempt,rootAgent,rpcId) {
             || typeof rec.message !== 'string' || !rec.message.trim()) {
           continue;
         }
-        if (delivered.has(rec.steer_id)) {
-          await unlink(file).catch(() => {});
-          continue;
-        }
+        const escaped = encodeURIComponent(rec.steer_id);
+        const key = rec.steer_id !== rec.steer_id.toLowerCase() || escaped.length > 145
+          ? '_' + createHash('sha256').update(rec.steer_id).digest('hex') : escaped;
+        if (name !== 'steer-' + key + '.json' && name !== 'steer-' + escaped + '.json') continue;
+        messages.push({file, rec, key:name.slice(6,-5)});
+      }
+      messages.sort((a,b) => (a.rec.sequence ?? 0) - (b.rec.sequence ?? 0));
+      for (const {file, rec, key} of messages) {
+        if (!rootAgent) return;
         const mode = rec.delivery_mode === 'followup' ? 'followup' : 'steer';
-        const msg = await makeUserMessage(rec.message);
-        if(rpcId) msg.source={kind:'user',rpcId};
-        if (mode === 'followup' && typeof rootAgent.followup === 'function') {
-          rootAgent.followup(msg);
-        } else if (typeof rootAgent.steer === 'function') {
-          rootAgent.steer(msg);
-        } else {
-          continue;
+        if (!delivered.has(rec.steer_id)) {
+          const msg = await makeUserMessage(rec.message);
+          if(rpcId) msg.source={kind:'user',rpcId};
+          if (mode === 'followup' && typeof rootAgent.followup === 'function') {
+            rootAgent.followup(msg);
+          } else if (typeof rootAgent.steer === 'function') {
+            rootAgent.steer(msg);
+          } else {
+            continue;
+          }
+          delivered.add(rec.steer_id);
         }
-        delivered.add(rec.steer_id);
-        await publish(join(dir, 'sack-' + encodeURIComponent(rec.steer_id) + '.json'), {
+        await publish(join(dir, 'sack-' + key + '.json'), {
           steer_id: rec.steer_id,
           attempt_id: attempt,
           session_id: rootAgent.id,

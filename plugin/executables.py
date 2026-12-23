@@ -12,6 +12,10 @@ import subprocess
 import sys
 import time
 from threading import Lock
+if __name__ == "__main__":
+    import runpy
+    runpy.run_path(str(Path(__file__).resolve().with_name("monitor_source.py")))["use_source"]()
+
 if __package__:
     from .monitor_language import active_language, localize, use_language
     from .codex_paths import codex_home

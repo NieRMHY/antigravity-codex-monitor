@@ -1,9 +1,11 @@
-"""Version checks for the CLI used by Monitor. Only the official standalone CLI can self-update."""
+"""Version checks for the CLI used by Monitor. Automatic installs are limited to the official standalone CLI."""
 from concurrent.futures import ThreadPoolExecutor
 import http.client
 import json
 import os
 from pathlib import Path
+import re
+import shutil
 import signal
 import subprocess
 import sys
@@ -238,6 +240,69 @@ def _enabled():
         return False
 
 
+def _npm_installation(active):
+    """Only a global npm package behind this exact launcher. Never run a project shim."""
+    if not active or os.environ.get("ANTIGRAVITY_MONITOR_CODEX_PATH"):
+        return None
+    shim = Path(active)
+    if not shim.is_absolute() or not shim.is_file():
+        return None
+    windows = sys.platform == "win32"
+    prefix = shim.parent if windows else shim.parent.parent
+    if "node_modules" in prefix.parts or ".pnpm" in prefix.parts:
+        return None
+    package = (prefix if windows else prefix / "lib") / "node_modules/@openai/codex"
+    entry = package / "bin/codex.js"
+    try:
+        if package.resolve() != package or not entry.is_file():
+            return None
+        manifest = json.loads((package / "package.json").read_bytes())
+        if not isinstance(manifest, dict) or manifest.get("name") != "@openai/codex":
+            return None
+        if windows:
+            if shim.name.lower() != "codex.cmd" or shim.stat().st_size > 16384:
+                return None
+            if not re.search(rb'%dp0%\\?node_modules\\@openai\\codex\\bin\\codex\.js"', shim.read_bytes(), re.I):
+                return None
+            node = next((Path(p) / "node.exe" for p in os.get_exec_path()
+                         if Path(p).is_absolute() and (Path(p) / "node.exe").is_file()), None)
+            if not node:
+                return None
+            cli = node.parent / "node_modules/npm/bin/npm-cli.js"
+            if not cli.is_file():
+                return None
+            return prefix, [str(node), str(cli)]
+        if shim.name != "codex" or shim.parent.name != "bin" or not _same(shim, entry):
+            return None
+        npm = shutil.which("npm", path=os.pathsep.join(p for p in os.get_exec_path() if Path(p).is_absolute()))
+        if npm:
+            return prefix, [npm]
+    except (OSError, ValueError, RuntimeError):
+        return None
+
+
+def _install_npm(latest):
+    executables.refresh()
+    before = status(latest)
+    active = executables.executable("codex")
+    install = _npm_installation(active)
+    if not install or not before["npm_update"] or not re.fullmatch(r"\d+\.\d+\.\d+", latest):
+        raise ValueError(localize("请通过原安装方式更新 Codex CLI。"))
+    prefix, command = install
+    try:
+        result = subprocess.run([*command, "install", "--global", "--prefix", str(prefix),
+                                 "--no-audit", "--no-fund", "@openai/codex@" + latest],
+                                cwd=prefix, stdin=subprocess.DEVNULL, capture_output=True, timeout=150,
+                                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        success = result.returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        success = False
+    executables.refresh()
+    after = status(latest)
+    success = success and after["current"] == latest and _same(active, executables.executable("codex"))
+    return {**after, "failed": not success}
+
+
 def status(latest):
     probe = executables.probe("codex")
     current = executables.codex_version(probe)
@@ -263,6 +328,7 @@ def status(latest):
             standalone = executables.codex_version(executables._probe_path("codex", str(target)))
     standalone_number = updates.version_number(standalone)
     supported = bool(standalone_number and _update_directory(target))
+    npm_update = bool(monitor_old and not target and _npm_installation(probe.get("path")))
     upgrade = bool(supported and standalone_number < newest)
     path_change = bool(standalone_number and (upgrade or standalone_number >= newest)
                        and terminal_old and _can_sync_path(target, default))
@@ -270,7 +336,8 @@ def status(latest):
             "terminal": terminal, "terminal_path": default or "", "terminal_update": terminal_old,
             "below_minimum": bool(number and number < updates.version_number(ASTRA_MINIMUM)),
             "has_update": monitor_old or terminal_old or upgrade, "monitor_update": monitor_old,
-            "standalone": standalone, "standalone_update": upgrade, "can_install": upgrade or path_change,
+            "standalone": standalone, "standalone_update": upgrade, "can_install": upgrade or path_change or npm_update,
+            "npm_update": npm_update,
             "path_change": path_change, "supported": supported, "auto_enabled": _enabled(),
             "separate": separate}
 
@@ -330,7 +397,7 @@ def manage(action, version=""):
     monitor = updates.monitor
     if os.environ.get("ANTIGRAVITY_MONITOR_VERIFY_READ_ONLY") == "1" or not (monitor.root / "mcp_config.json").is_file():
         raise ValueError(localize("请从已安装的 Monitor 面板更新"))
-    if action not in ("enable", "disable", "install", "sync", "auto"):
+    if action not in ("enable", "disable", "install", "sync", "auto", "npm"):
         raise ValueError(localize("无效的更新版本"))
     latest = latest_version()
     with updates.install_lock(monitor.root):
@@ -343,7 +410,10 @@ def manage(action, version=""):
             if action == "auto" and not _enabled():
                 return {**state, "cli": status(latest)}
             current = status(latest)
-            if not current["supported"] and not (action == "sync" and current["path_change"]):
+            if action == "npm":
+                if not current["npm_update"]:
+                    raise ValueError(localize("请通过原安装方式更新 Codex CLI。"))
+            elif not current["supported"] and not (action == "sync" and current["path_change"]):
                 raise ValueError(localize("请通过原安装方式更新 Codex CLI。"))
             if action == "enable":
                 _preference().parent.mkdir(parents=True, exist_ok=True)
@@ -353,7 +423,7 @@ def manage(action, version=""):
             else:
                 try:
                     with updates.idle_dispatches(codex_home()):
-                        return {**state, "cli": _install(latest, action == "sync")}
+                        return {**state, "cli": _install_npm(latest) if action == "npm" else _install(latest, action == "sync")}
                 except updates.TasksRunning:
                     state["waiting_for_tasks"] = True
         return {**state, "cli": status(latest)}

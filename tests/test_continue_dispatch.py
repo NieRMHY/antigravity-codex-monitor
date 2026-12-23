@@ -40,7 +40,7 @@ class ContinueTests(unittest.TestCase):
         def launch(args, **kwargs):
             if str(PLUGIN / "dispatch_worker.py") in args:
                 self.launches.append(args[2])
-                return SimpleNamespace(pid=os.getpid())
+                return SimpleNamespace(pid=os.getpid(), wait=lambda: 0)
             return real_popen(args, **kwargs)
 
         launcher = patch.object(subprocess, "Popen", launch)
@@ -62,6 +62,121 @@ class ContinueTests(unittest.TestCase):
     def turns(self, did):
         state = dashboard_server.build_state(limit=1, include_dispatch_id=did, conversation="chat")
         return {t["dispatch_id"]: t for s in state["sessions"] for t in s["turns"] if t.get("dispatch_id")}
+
+    def test_import_dsh_session_then_change_permissions(self):
+        import dsh_native
+        sid = "session-external"
+        info = dict(session_id=sid, cwd=str(self.cwd), workdir=str(self.cwd))
+        routing.save_dsh_model_settings("chat", policy="allow_override", model="original", effort="low")
+        with patch.object(dsh_native, "query", return_value=info) as inspect, \
+                patch.object(routing, "executable", side_effect=lambda name: "sdk" if name == "dsh" else None), \
+                patch.object(routing, "discover_executable", return_value=None):
+            args = dict(conversation="chat", job_id="adopt", prompt="follow up", resume=sid, cwd="",
+                        dsh_model="other", effort="high", mode="read-only", dsh_permission="read-only")
+            with self.assertRaises(ValueError):
+                routing.prepare(**dict(args, cwd=str(self.root)))
+            self.assertEqual(routing.prepare(**args)["executor"], "dsh")
+            self.assertTrue(routing.prepare(**args)["replayed"])
+            self.assertEqual(inspect.call_count, 2)
+            self.assertEqual(self.launches, ["adopt"])
+            with routing.connection(True) as db:
+                job = self.job("adopt")
+                self.assertEqual(json.loads(job["trace"])["workspace_plan"]["directory"], str(self.cwd))
+                self.assertEqual(db.execute("SELECT model FROM dsh_launch_settings WHERE id='adopt'").fetchone()[0], "other")
+                opts = json.loads(db.execute("SELECT config FROM dsh_tasks WHERE id='adopt'").fetchone()[0])
+                self.assertEqual(opts["permission"], "read-only")
+                self.assertTrue(opts["imported"])
+                db.execute("""UPDATE jobs SET status='failed',native_session_id=?,trace=?,ended_ms=20
+                              WHERE id='adopt'""", (sid, json.dumps(dict(session_id=sid, workdir=str(self.cwd),
+                              dsh_request="monitor-1", dsh_delivery="prepared", dsh_origin=str(self.cwd)))))
+            self.assertTrue(self.turns("adopt")["adopt"]["can_continue"])
+            params = dict(mode="write", dsh_permission="workspace-write", effort="high")
+            routing.continue_dispatch("chat", "adopt", "reply", "继续", **params)
+            self.assertEqual(self.job("reply")["mode"], "write")
+            with routing.connection() as db:
+                opts = json.loads(db.execute("SELECT config FROM dsh_tasks WHERE id='reply'").fetchone()[0])
+                self.assertEqual(opts["permission"], "workspace-write")
+                self.assertEqual(opts["native_origin"], str(self.cwd))
+                self.assertIsNone(db.execute("SELECT effort FROM dsh_launch_settings WHERE id='reply'").fetchone()[0])
+            with self.assertRaises(ValueError):
+                routing.continue_dispatch("chat", "adopt", "reply", "继续", **dict(params, dsh_permission="read-only"))
+
+    def test_dsh_read_to_write_uses_git_isolation(self):
+        subprocess.run(["git", "init", "-q", str(self.cwd)], check=True)
+        subprocess.run(["git", "-C", str(self.cwd), "-c", "user.name=Test", "-c", "user.email=t@example.org",
+                        "commit", "--allow-empty", "-qm", "base"], check=True)
+        self.parent("view", "dsh", "session-review")
+        routing.continue_dispatch("chat", "view", "edit", "write", mode="write", dsh_permission="workspace-write")
+        task = self.job("edit")
+        self.assertEqual(task["parent_dispatch_id"], "view")
+        plan = json.loads(task["trace"])["workspace_plan"]
+        self.assertEqual(Path(plan["repo"]), self.cwd)
+        self.assertNotEqual(Path(plan["directory"]), self.cwd)
+        self.assertEqual(Path(plan["resume_source"]), self.cwd)
+
+    def frozen_permission(self, did):
+        with routing.connection() as db:
+            row = db.execute("SELECT config FROM dsh_tasks WHERE id=?", (did,)).fetchone()
+        return json.loads(row[0])["permission"]
+
+    def test_dsh_promotion_in_place_and_implicit_continuation(self):
+        self.parent("view", "dsh", "session-view")
+        routing.continue_dispatch("chat", "view", "answer", "answer")
+        self.assertEqual(self.job("answer")["mode"], "read-only")
+        self.assertNotEqual(self.frozen_permission("answer"), "workspace-write")
+        self.cwd = self.root / "other"
+        self.cwd.mkdir()
+        self.parent("inspect", "dsh", "session-edit")
+        routing.continue_dispatch("chat", "inspect", "edit", "edit", mode="write")
+        self.assertEqual(self.frozen_permission("edit"), "workspace-write")
+        self.assertTrue(routing.continue_dispatch("chat", "inspect", "edit", "edit", mode="write")["replayed"])
+
+    def test_direct_dsh_resume_only_promotes_an_explicit_write(self):
+        with patch.object(routing, "executable", side_effect=lambda name: "sdk" if name == "dsh" else None), \
+                patch.object(routing, "discover_executable", return_value=None):
+            for did, options, expected in [
+                ("inherit", {}, "read-only"),
+                ("view", dict(mode="read-only"), "read-only"),
+                ("edit", dict(mode="write"), "workspace-write"),
+                ("limited", dict(mode="write", dsh_permission="read-only"), "read-only"),
+            ]:
+                with self.subTest(did=did):
+                    folder = self.root / did
+                    folder.mkdir()
+                    self.cwd = folder
+                    sid = "session-" + did
+                    self.parent("old-" + did, "dsh", sid)
+                    args = dict(conversation="chat", job_id=did, prompt="same task", cwd="", resume=sid, **options)
+                    routing.prepare(**args)
+                    self.assertTrue(routing.prepare(**args)["replayed"])
+                    if did == "inherit":
+                        self.assertEqual(self.job(did)["mode"], "read-only")
+                    self.assertEqual(self.frozen_permission(did), expected)
+
+    def test_dsh_read_only_selection_is_not_a_temporary_turn_limit(self):
+        self.parent("protected", "dsh", "session-protected")
+        with routing.connection(True) as db:
+            db.execute("INSERT INTO dsh_tasks(id,request) VALUES (?,?)",
+                       ("protected", json.dumps(dict(permission="read-only"))))
+        routing.continue_dispatch("chat", "protected", "edit", "try", mode="write")
+        self.assertEqual(self.frozen_permission("edit"), "read-only")
+
+    def test_dsh_saved_read_only_blocks_wider_resume(self):
+        routing.save_global_defaults(conversation="chat", chat_dsh={"permission": "read-only"})
+        self.parent("view", "dsh", "session-view")
+        routing.continue_dispatch("chat", "view", "edit", "try", mode="write", dsh_permission="workspace-write")
+        self.assertEqual(self.frozen_permission("edit"), "read-only")
+
+    def test_desktop_result_separate_from_dispatch(self):
+        self.parent("first", "dsh", "session-native")
+        folder = self.root / "antigravity-monitor/live"
+        folder.mkdir(parents=True)
+        record = dict(conversation="chat", turns=[dict(seq=10, time=25, status="completed",
+                      prompt="桌面新增问题", reply="新回答", request="external")])
+        (folder / "session-native.json").write_text(json.dumps(record))
+        status = dispatch_status.summary("chat", "first")
+        self.assertEqual(status["final_message"], "original result")
+        self.assertEqual(status["dsh_latest_turn"]["reply"], "新回答")
 
     def test_change_model_during_continuation_does_not_carry_persistent(self):
         routing.save_model_settings("chat", policy="allow_override", model="A", effort="persistent")

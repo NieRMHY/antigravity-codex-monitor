@@ -84,6 +84,17 @@ class InstallerRegressions(unittest.TestCase):
             install.install(self.args)
             self.assertEqual(json.loads(config.read_bytes()), saved)
 
+    def test_transport_survives_package_replacement_and_process_restart(self):
+        info = {"python": {"path": sys.executable}, "standalone_skill_conflict": False}
+        def run(code):
+            return subprocess.check_output([sys.executable, "-B", "-c", "import routing; " + code],
+                                           cwd=self.target, env=dict(os.environ, ANTIGRAVITY_MONITOR_CODEX_TRANSPORT="app-server"))
+        with patch.object(install, "doctor", return_value=info):
+            install.install(self.args)
+            run("routing.save_global_defaults(codex_transport='exec')")
+            install.install(self.args)
+            self.assertEqual(run("print(routing.context_state('')['global_defaults']['codex_transport'])").strip(), b"exec")
+
     def test_clean_and_legacy_skill_installs_use_identical_monitor_workflow(self):
         target = self.base / ".gemini/config/plugins" / install.PLUGIN_NAME
         self.args.target_dir = target
@@ -152,6 +163,50 @@ class InstallerRegressions(unittest.TestCase):
             self.assertEqual(install.uninstall(self.args)["preserved_data"], [str(configured_home)])
         for profile in profiles:
             self.assertEqual(profile.read_bytes(), before)
+
+    def test_empty_desktop_profile_keeps_bridge_revision_on_first_install(self):
+        desktop = self.terminal_dsh / "profiles/desktop"
+        desktop.mkdir(parents=True)
+        overlay = desktop / "cordis.patch.yml"
+        revision = "0123456789abcdef0123"
+        for original in (None, b"", b"# user settings\r\n", b"---\n# profile\n"):
+            with self.subTest(original=original):
+                if original is not None:
+                    overlay.write_bytes(original)
+                change = dsh_groups.desktop_change(self.target, revision=revision)
+                registered = change[2].decode()
+                self.assertIn(dsh_groups.PLUGIN_ENTRY_ID + "-" + revision, registered)
+                self.assertIn(f"/{dsh_groups.DESKTOP_DIR}/{revision}/monitor-view/host.mjs", registered)
+                self.assertTrue(registered.startswith((original or b"").decode()))
+                dsh_groups.publish_desktop(change)
+                self.assertEqual(dsh_groups.desktop_change(self.target, revision=revision)[2], change[2])
+
+    def test_desktop_generation_rotation_and_removal(self):
+        desktop = self.terminal_dsh / "profiles/desktop"
+        desktop.mkdir(parents=True)
+        overlay = desktop / "cordis.patch.yml"
+        original = b"# user profile\n- id: hmr\n  disabled: true\n"
+        overlay.write_bytes(original)
+        dsh_groups.configure_desktop(self.target)
+        info = {"python": {"path": sys.executable}, "standalone_skill_conflict": False}
+        with patch.object(install, "DEFAULT_TARGET", self.target), patch.object(install, "doctor", return_value=info):
+            with patch.object(install.subprocess, "run", wraps=subprocess.run) as run:
+                install.install(self.args)
+                self.assertFalse(any("workspace_names.py" in str(call) for call in run.call_args_list))
+            revision = dsh_groups.installed_revision(self.target)
+            self.assertTrue(revision)
+            generated = self.target / dsh_groups.DESKTOP_DIR / revision
+            self.assertTrue((generated / "monitor-view/host.mjs").is_file())
+            self.assertEqual((generated / "dsh-session.mjs").read_bytes(),
+                             (self.target / "scripts/dsh-session.mjs").read_bytes())
+            registered = overlay.read_bytes()
+            self.assertIn((dsh_groups.PLUGIN_ENTRY_ID + "-" + revision).encode(), registered)
+            self.assertEqual(registered.count(dsh_groups.PLUGIN_ENTRY_ID.encode()), 1)
+            self.assertFalse(dsh_groups.wait_for_revision(self.terminal_dsh, revision, timeout=0))
+            install.install(self.args)
+            self.assertEqual(overlay.read_bytes(), registered)
+            install.uninstall(self.args)
+            self.assertEqual(overlay.read_bytes(), original)
 
     def test_running_jobs_block_uninstall_with_external_or_nested_history(self):
         for home in (self.history, self.target / "history"):

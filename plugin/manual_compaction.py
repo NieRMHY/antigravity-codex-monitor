@@ -8,6 +8,10 @@ import sys
 import time
 import uuid
 
+if __name__ == "__main__":
+    import runpy
+    runpy.run_path(str(Path(__file__).resolve().with_name("monitor_source.py")))["use_source"]()
+
 import codex_app_server
 import codex_context
 from executables import codex_command

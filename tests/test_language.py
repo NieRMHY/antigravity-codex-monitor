@@ -41,6 +41,195 @@ class LanguageTests(unittest.TestCase):
     def test_live_switch_and_reopen(self):
         self.assertEqual(exercise_panel(ROOT / "plugin/ui/app.html", PAGE), "passed")
 
+    @unittest.skipUnless(chromium(), "requires Chromium")
+    def test_global_history_scope_and_live_build_status(self):
+        setup = PAGE.split("async function start(){", 1)[0].replace(
+            "if(name==='get_codex_state')return reply({...state,language:saved});", """
+            if(name==='get_codex_state'){
+              polls.push(args);
+              if(heartbeat && stale==='manifest')return reply({changed:false,fingerprint:'same',
+                runtime:{installed_version:'',reload_required:true,runtime_error:'manifest'}});
+              if(heartbeat && stale==='files')return reply({changed:false,fingerprint:'same',
+                runtime:{installed_version:'2.4.0',reload_required:true,runtime_error:'files'}});
+              if(heartbeat) return reply({changed:false,fingerprint:'same',runtime:{installed_version:'2.4.0',reload_required:stale}});
+              return reply({...state,sessions:args.all_history||args.conversation_id==='chat'?state.sessions:[],language:saved});
+            }""")
+        self.assertEqual(exercise_panel(ROOT/"plugin/ui/app.html", setup + HISTORY_RELOAD), "passed")
+
+    @unittest.skipUnless(chromium(), "requires Chromium")
+    def test_global_poll_resumes_after_filter_and_preserves_host_and_manual_choices(self):
+        setup = PAGE.split("async function start(){", 1)[0].replace(
+            "if(name==='get_codex_state')return reply({...state,language:saved});", """
+            if(name==='get_codex_state'){
+              polls.push(args);
+              const pending=offered && args.all_history && !args.conversation_id;
+              return reply({...state,language:saved,supports_overview_owner:true,
+                conversation_id:pending?'other':'chat',
+                pending_choice:pending?{prompt:'task B',dispatch_id:'other-id',mode:'read-only',cwd:''}:null});
+            }
+            if(name==='confirm_monitor_dispatch'){
+              confirms.push(args);offered=false;
+              return reply({...state,language:saved,conversation_id:'other',focus_dispatch_id:'other-id'});
+            }""")
+        self.assertEqual(exercise_panel(ROOT/"plugin/ui/app.html", setup + HISTORY_CHOICES), "passed")
+
+    @unittest.skipUnless(chromium(), "requires Chromium")
+    def test_reconnect_after_update_without_replaying_install(self):
+        setup = PAGE.split("async function start(){", 1)[0].replace(
+            "  if(name==='check_monitor_update')return reply(", """
+  if(name==='install_monitor_update'){
+    calls++;
+    return post({id:data.id,error:{code:-32603,message:'failed to call MCP tool install_monitor_update: EOF'}});
+  }
+  if(name==='check_monitor_update' && calls){
+    checks++;
+    if(!recover || checks===1)return post({id:data.id,error:{code:-32603,message:'connection closed'}});
+    return reply({installed_version:'2.5.0',reload_required:true});
+  }
+  if(name==='check_monitor_update')return reply(""")
+        self.assertEqual(exercise_panel(ROOT/"plugin/ui/app.html", setup + INTERRUPTED), "passed")
+
+
+HISTORY_CHOICES = r'''
+let polls=[],confirms=[],offered=false;
+async function start(){
+  for(const size of [360,1000])for(const lang of ['zh-CN','en']){
+    saved=lang;polls=[];confirms=[];offered=false;
+    frame.style.width=size+'px';
+    frame.src='panel.html?scope='+size+lang;
+    await until(()=>polls.length && doc().documentElement.lang===lang,'initial '+size+lang);
+    const scope=()=>q(size===360?'#compact-scope':'#side-scope');
+    const picker=()=>{if(size===360&&!q('#task-picker').open)q('#task-trigger').click();};
+    const switchTo=async value=>{
+      polls=[];picker();scope().click();
+      const item=q('#'+scope().id+'-options [data-value='+value+']');
+      const rect=item.getBoundingClientRect();
+      check(rect.width>0&&rect.left>=0&&rect.right<=size+1&&rect.bottom<=700,'scope bounds '+size);
+      check(item.contains(doc().elementFromPoint(rect.left+rect.width/2,rect.top+rect.height/2)),'scope covered');
+      item.click();
+      await until(()=>polls.some(p=>p.all_history===(value==='all')),'scope request '+value);
+      await wait(60);
+      return polls.at(-1);
+    };
+    const overview=()=>post({method:'ui/notifications/tool-result',params:{content:[],
+      structuredContent:{...state,language:lang,supports_overview_owner:true,conversation_id:''}}});
+    overview();
+    await until(()=>scope().value==='all' && q('.task-option[data-sid=native]'),'global overview');
+    check((await switchTo('current')).conversation_id==='chat','missing automatic owner');
+    const global=await switchTo('all');
+    check(!global.conversation_id&&!global.overview_owner,'temporary filter leaked into all history');
+    picker();polls=[];
+    q(size===360?'.task-option[data-sid=native]':'.side-item[data-sid=native]').click();
+    await until(()=>polls.some(p=>p.overview_owner==='chat'&&!p.conversation_id),'manual history preference');
+    check((await switchTo('current')).conversation_id==='chat','manual owner');
+    offered=true;
+    const restored=await switchTo('all');
+    check(!restored.conversation_id&&restored.overview_owner==='chat','manual pin hid global notification');
+    await until(()=>q('#first-choice').open && q('#choice-summary').textContent==='task B','missing choice');
+    q('#first-choice [data-pick=dsh]').click();
+    await until(()=>confirms.length===1 && !q('#first-choice').open,'choice delivery');
+    check(confirms[0].conversation_id==='other'&&confirms[0].dispatch_id==='other-id','wrong owner');
+    push();
+    await until(()=>scope().value==='current','bound host');
+    offered=true;
+    const bound=await switchTo('all');
+    check(bound.conversation_id==='chat'&&!bound.overview_owner&&!q('#first-choice').open,'host binding lost');
+  }
+  document.body.dataset.result='passed';
+}
+start().catch(e=>{document.body.dataset.result=e.message;});
+</script>'''
+
+
+HISTORY_RELOAD = r'''
+let polls=[], heartbeat=false, stale=false;
+async function start(){
+  for(const size of [360,1000])for(const lang of ['zh-CN','en']){
+    saved=lang;heartbeat=false;polls=[];
+    frame.style.width=size+'px';
+    frame.src='panel.html?history='+size+lang;
+    await until(()=>polls.length && doc().documentElement.lang===lang,'initial poll '+size+lang);
+    const overview=(owner)=>post({method:'ui/notifications/tool-result',params:{content:[],
+      structuredContent:{...state,language:lang,conversation_id:'',sessions:state.sessions.map(s=>({...s,conversation_id:owner}))}}});
+    const scope=()=>q(size===360?'#compact-scope':'#side-scope');
+    const open=()=>{
+      if(size===360&&!q('#task-picker').open)q('#task-trigger').click();
+      scope().click();
+      const item=q('#'+scope().id+'-options [data-value=current]');
+      const rect=item.getBoundingClientRect();
+      check(rect.width>0&&rect.left>=0&&rect.right<=size+1&&rect.bottom<=700,'picker off screen '+size);
+      check(item.contains(doc().elementFromPoint(rect.left+rect.width/2,rect.top+rect.height/2)),'option covered');
+      item.click();
+    };
+    overview('chat');
+    await until(()=>scope().value==='all' && q('.task-option[data-sid=native]'),'auto selected '+lang);
+    polls=[];open();
+    await until(()=>polls.some(a=>!a.all_history && a.conversation_id==='chat'),'missing selected owner '+size+lang);
+    check(scope().textContent===(lang==='en'?'This chat':'当前对话'),'scope translation');
+    await wait(60);
+    check(q('.task-option[data-sid=native]'),'lost chat history');
+    overview('');
+    await until(()=>scope().value==='all','standalone');
+    open();
+    check(scope().value==='all' && q('#release-toast').textContent,'standalone unexpectedly entered chat');
+    if(q('#task-picker').open)q('#task-trigger').click();
+    heartbeat=true;stale=true;
+    q('#refresh-btn').click();
+    await until(()=>!q('#release-update').hidden,'same version reload not reported');
+    check(q('#release-message').textContent.includes('2.4.0'),'missing current version');
+    for(const reason of ['manifest','files']){
+      stale=reason;q('#refresh-btn').click();
+      const wording = reason==='manifest'?'plugin.json':lang==='en'?'installation folder':'安装目录';
+      const warning=q('#release-message');
+      await until(()=>warning.textContent.includes(wording),'missing '+reason+' at '+size+lang);
+      const box=warning.getBoundingClientRect();
+      check(warning.textContent.includes(lang==='en'?'paused':'暂停') && !q('#release-update').hidden
+        && box.width>0 && box.left>=0 && box.right<=size+1 && box.top>=0 && box.bottom<=700
+        && warning.scrollWidth<=warning.clientWidth+1 && warning.scrollHeight<=warning.clientHeight+1,
+        'clipped warning '+reason+size+lang);
+    }
+    stale=true;q('#refresh-btn').click();
+    await until(()=>q('#release-message').textContent.includes('2.4.0'),'did not return to reload warning');
+    stale=false;q('#refresh-btn').click();
+    await until(()=>q('#release-update').hidden,'reload warning not cleared');
+  }
+  document.body.dataset.result='passed';
+}
+start().catch(e=>{document.body.dataset.result=e.message;});
+</script>'''
+
+
+INTERRUPTED = r'''
+let calls, checks, recover;
+async function start(){
+  for(const size of [360,1000])for(const lang of ['zh-CN','en']){
+    calls=checks=0;recover=false;saved=lang;offer=true;
+    frame.style.width=size+'px';
+    frame.src='panel.html?case='+size+lang;
+    await until(()=>q('#release-dialog')?.open,'update dialog '+size+lang);
+    await until(()=>doc().documentElement.lang===lang,'language');
+    for(const success of [false,true]){
+      recover=success;calls=checks=0;
+      if(success)q('#release-action').click();
+      await until(()=>q('#release-dialog').open,'manual retry');
+      const install=q('#release-install'), r=install.getBoundingClientRect();
+      check(r.width>0 && r.left>=0 && r.right<=size+1,'install clipped');
+      install.click();
+      const expected=success?'2.5.0':lang==='en'?'Reload Monitor':'重载 Monitor';
+      await until(()=>q('#release-message').textContent.includes(expected),'feedback '+size+lang+success);
+      const msg=q('#release-message');
+      check(!msg.textContent.includes('EOF') && msg.scrollWidth<=msg.clientWidth+1,'raw or clipped message');
+      check(calls===1 && checks===(success?2:3),'duplicate install or poll count '+calls+'/'+checks);
+      check(q('#release-action').hidden===success,'retry visibility');
+    }
+    frame.src='about:blank';
+    await until(()=>!q('#release-dialog'),'reset');
+  }
+  document.body.dataset.result='passed';
+}
+start().catch(e=>{document.body.dataset.result=e.message;});
+</script>'''
+
 
 PAGE = r'''<!doctype html><meta charset="utf-8"><body data-result="loading">
 <iframe style="width:360px;height:700px;border:0"></iframe><script>

@@ -1,3 +1,8 @@
+if __name__ == "__main__":
+    from pathlib import Path
+    import runpy
+    runpy.run_path(str(Path(__file__).resolve().with_name("monitor_source.py")))["use_source"]()
+
 from monitor_language import active_language, localize, preferred_language, save_language
 import conversation_delete
 import manual_compaction
@@ -18,6 +23,7 @@ import argparse
 import hashlib
 from urllib.parse import parse_qs, urlsplit
 import json
+import uuid
 import os
 import pathlib
 import re
@@ -1675,10 +1681,13 @@ def pending_question_notices(sessions, conversation=""):
 def add_conversation_tasks(state, conversation, limit, session_id="", dispatch_id="", *, preview_history=False):
     """Keep the history page in its original order and include the current conversation's cards."""
     rows = state["sessions"]
-    history = {row["session_id"] for row in rows}
+    def key(row):
+        return (row.get("executor") or "codex", row.get("conversation_id") or "", row["session_id"])
+    history = {key(row) for row in rows}
+    state["history_keys"] = [key(row) for row in rows[:limit]]
     state["history_session_ids"] = [row["session_id"] for row in rows[:limit]]
     scoped = build_state(50, session_id, dispatch_id, conversation=conversation, preview_history=preview_history)
-    rows.extend(row for row in scoped["sessions"] if row["session_id"] not in history)
+    rows.extend(row for row in scoped["sessions"] if key(row) not in history)
     state["codex_quota"] = scoped["codex_quota"]
     state["pending_questions"] = list({(n["dispatch_id"], n["question_id"]): n for n in
         [*state.get("pending_questions", []), *scoped["pending_questions"]]}.values())
@@ -1990,6 +1999,12 @@ class DashboardHandler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         url = urlsplit(self.path)
+        if url.path == "/api/health":
+            import event_followup
+            status = updates.monitor.runtime_state()
+            self.update_json(dict(ok=not status.get("runtime_error"), pid=os.getpid(), **status,
+                                  listener=event_followup.listener_status()))
+            return
         if url.path == "/api/update":
             query = parse_qs(url.query)
             self.update_json(updates.update_result(cli_updates.check, query.get('manual') == ['1'],
@@ -2010,7 +2025,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
             elif url.path == "/api/history":
                 try:
                     before = int(get("before"))
-                    data = event_page(build_state(1, sid, did), sid, get("turn_id"), before, MAX_PAYLOAD_BYTES)
+                    data = event_page(build_state(1, sid, did), sid, get("turn_id"), before, MAX_PAYLOAD_BYTES, did)
                 except ValueError:
                     self.send_error(400)
                     return
@@ -2038,7 +2053,10 @@ class DashboardHandler(BaseHTTPRequestHandler):
                     data["supports_history_previews"] = True
                     if preview and not did:
                         history_previews(data, sid)
+                    data["runtime"] = updates.monitor.runtime_state(poll=True)
                     data = _fit_state(data, MAX_PAYLOAD_BYTES, sid, did)
+                if not data.get("changed"):
+                    data["runtime"] = updates.monitor.runtime_state(poll=True)
             body = json.dumps(data, ensure_ascii=False).encode("utf-8")
             content_type = "application/json; charset=utf-8"
         elif self.path == "/":

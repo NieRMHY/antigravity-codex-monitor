@@ -7,8 +7,8 @@ _REPORTED = re.compile(
     r"(?:用户|你)(?:之前|此前|曾经)(?:问|说)(?:过)?|(?:(?:命令|终端|程序|日志)(?:的)?输出(?:如下)?|(?:以下是|下面是)?(?:引用|转述|摘录).*?|"
     r"比如|例如|举例(?:来说)?|示例|样例|command output|for example)\s*[:：]", re.I)
 _OPTION = re.compile(r"^\s*(?:[-*+]\s+|(?:\d+|[A-Z])[.、)）：:]\s*)(\S.*)$")
-_BINARY = re.compile(r"^(?P<intro>(?:接下来|请问|[你您](?:想要?|希望|选择))*)\s*(?P<first>.+?)[，,]?\s*还是\s*(?P<second>.+?)[？?]$")
-_ACTION = re.compile(r"^(?:继续|停止|终止|保留|允许|授权|拒绝|删除|取消|开始|执行|采用|选择|改用|用|先|直接|跳过|等待|检查|重试|暂停|恢复|切换)")
+_BINARY = re.compile(r"^(?P<intro>(?:接下来[，,]?|请问[，,]?|是否|[你您](?:想要?|希望|选择))*)\s*(?P<first>.+?)[，,]?\s*还是\s*(?P<second>.+?)[？?]$")
+_ACTION = re.compile(r"^(?:保存|放弃|合并|继续|停止|终止|保留|允许|授权|拒绝|删除|取消|开始|执行|采用|选择|改用|用|先|直接|跳过|等待|检查|重试|暂停|恢复|切换)")
 _DECISION = re.compile(r"是否|授权|同意|允许|选择|选哪|哪[个项种]|如何(?:处理|选择)|怎么(?:处理|选|做|办)|要不要|还是|"
                        r"\b(?:which|should I|would you|do you want)\b", re.I)
 
@@ -61,6 +61,8 @@ def detect_text_question(text):
                 example_started |= bool(line)
                 continue
             reported = False
+        if line.startswith("**") and line.endswith("**"):
+            line = line[2:-2].strip()
         tail.append(line)
     while tail and not tail[-1]:
         tail.pop()
@@ -87,6 +89,8 @@ def detect_text_question(text):
         options.reverse()
     elif not options and (match := _BINARY.fullmatch(question)):
         first, second = match["first"], match["second"]
+        if "还是" in second:
+            return None
         if not (_ACTION.match(first) or "你" in match["intro"] or "您" in match["intro"]):
             return None
         options = [{"label": choice.strip(" ，,"), "description": ""} for choice in (first, second)]

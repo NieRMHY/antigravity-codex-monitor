@@ -15,6 +15,8 @@ def upgrade_input(server_name, conversation, args):
         if schema.is_file() and 'followup_mode' in json.loads(schema.read_bytes())['parameters']['properties']:
             return
         sys.path.insert(0, str(root))
+        import runpy
+        runpy.run_path(str(root / "monitor_source.py"))["use_source"]()
         import event_followup
         import followup_hook
         import routing
@@ -59,7 +61,7 @@ def bind(event, server_name='antigravity-codex-monitor_monitor'):
         if server not in (server_name, json.dumps(server_name)):
             return result
         tools = ("open_codex_monitor", "set_monitor_executor", "get_dispatch_status", "continue_monitor_dispatch",
-                 "reply_to_monitor_question")
+                 "reply_to_monitor_question", "steer_monitor_dispatch", "cancel_monitor_dispatch")
         if tool not in tools and tool not in tuple(json.dumps(name) for name in tools):
             return result
         nested = args.get("Arguments", {})
@@ -82,6 +84,12 @@ def bind(event, server_name='antigravity-codex-monitor_monitor'):
         changes = {key: value for key, value in scoped.items() if args.get(key) != value}
         if changes:
             result["overwrite"] = changes
+    if isinstance(locals().get('scoped'), dict) and any(scoped.get(k) is not None for k in (
+            'receipt_policy','notify_mode','watch_request','watch_revision')):
+        root = Path(__file__).resolve().parents[1]
+        sys.path.insert(0, str(root))
+        import dsh_alerts
+        dsh_alerts.attest(event, scoped)
     return result
 
 

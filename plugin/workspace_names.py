@@ -8,6 +8,10 @@ import re
 import sqlite3
 import unicodedata
 
+if __name__ == "__main__":
+    import runpy
+    runpy.run_path(str(Path(__file__).resolve().with_name("monitor_source.py")))["use_source"]()
+
 import dispatch_workspace as ws
 import dsh_groups
 import routing

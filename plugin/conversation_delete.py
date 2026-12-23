@@ -10,6 +10,8 @@ import subprocess
 import queue
 import sys
 import time
+import uuid
+import run_models
 from contextlib import ExitStack, closing, contextmanager
 from pathlib import Path
 from typing import NamedTuple
@@ -116,6 +118,12 @@ def dsh_lease(directory):
     # DSH hashes the lexical absolute path. A short name or junction in DSH_HOME
     # can name the same session as its fully resolved path with a different semaphore.
     names = {os.path.abspath(path).lower(), str(directory.resolve() / path.name).lower()}
+    # DSH can open the non-extended spelling even when Python needs \\?\.
+    for name in list(names):
+        if name.startswith("\\\\?\\unc\\"):
+            names.add("\\\\" + name[8:])
+        elif name.startswith("\\\\?\\"):
+            names.add(name[4:])
     with ExitStack() as held:
         for name in sorted(names):
             held.enter_context(windows_dsh_lease(name, busy))
@@ -153,27 +161,85 @@ def safe_child(root, path):
     return path
 
 
-def delete_dsh(sid):
+def dsh_directory(sid):
+    """Enumerate without glob's suppressed access errors. A moved log can leave an empty directory."""
     if not re.fullmatch(r"session-[A-Za-z0-9_-]{1,128}", sid):
         raise ValueError(localize("DSH 会话编号无效"))
-    home = Path(os.path.abspath(dsh_groups.home()))
-    sessions = safe_child(home, home / "sessions")
-    folders = list(sessions.glob("*/" + sid))
+    root = run_models.dsh_sessions()
+    if root.is_symlink() or root.resolve() != root:
+        raise ValueError(localize("会话目录包含重定向路径，已停止删除"))
+    try:
+        projects = list(root.iterdir())
+    except FileNotFoundError:
+        return None
+    folders = []
+    for project in projects:
+        if not project.is_dir():
+            continue
+        directory = safe_child(root, project / sid)
+        try:
+            files = list(directory.iterdir())
+        except FileNotFoundError:
+            continue
+        if any(p.name != "session.lock" for p in files):
+            folders.append(directory)
     if len(folders) > 1:
         raise ValueError(localize("找到多个同编号的 DSH 会话目录，请核对后重试"))
-    pending = safe_child(home, home / "antigravity-monitor/pending")
-    pending.mkdir(parents=True, exist_ok=True)
-    cache = safe_child(home, home / "storages/session_projcache/sessions" / (sid + ".json"))
-    if folders:
-        directory = safe_child(sessions, folders[0])
-        safe_child(directory, directory / "session.lock")
-        with dsh_lease(directory):
-            shutil.rmtree(directory)
-    cache.unlink(missing_ok=True)
-    safe_child(home, home / "antigravity-monitor/origins" / (sid + ".json")).unlink(missing_ok=True)
-    (pending / (sid + ".json")).unlink(missing_ok=True)
-    # WorkspaceRegistry is owned by the desktop process. Consume this even after an offline deletion.
-    dsh_groups.atomic_write(pending / ("removed-" + sid + ".json"), json.dumps({"session": sid}).encode())
+    return folders[0] if folders else None
+
+
+def dsh_revision(sid):
+    if not re.fullmatch(r"session-[A-Za-z0-9_-]{1,128}", sid):
+        return None  # Invalid IDs are rejected by delete_dsh before any I/O.
+    directory = dsh_directory(sid)
+    if not directory:
+        return None
+    digest = hashlib.sha256(str(directory).encode())
+    for path in sorted(directory.rglob("*")):
+        safe_child(directory, path)
+        if path.name == "session.lock":
+            continue
+        info = path.stat()
+        digest.update(repr((str(path), info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns)).encode())
+        if path.is_file():
+            with path.open("rb") as stream:
+                for part in iter(lambda: stream.read(1024 * 1024), b""):
+                    digest.update(part)
+    return digest.hexdigest()
+
+
+def delete_dsh(sid, expected=None):
+    home = Path(os.path.abspath(dsh_groups.home()))
+    folder = safe_child(home, home / "antigravity-monitor/moving")
+    folder.mkdir(parents=True, exist_ok=True)
+    with dispatch_log.locked(folder / "ledger.lock", wait=False):
+        directory = dsh_directory(sid)
+        if (folder / (sid + ".json")).exists():
+            raise ValueError(localize("DSH 会话正在迁移，请先完成恢复再删除。"))
+        pending = safe_child(home, home / "antigravity-monitor/pending")
+        pending.mkdir(parents=True, exist_ok=True)
+        cache = safe_child(home, home / "storages/session_projcache/sessions" / (sid + ".json"))
+        metadata = [safe_child(home, home / "antigravity-monitor" / sub / (sid + ".json"))
+                    for sub in ("origins", "bindings", "live", "pending")]
+        with ExitStack() as held:
+            if directory:
+                safe_child(directory, directory / "session.lock")
+                held.enter_context(dsh_lease(directory))
+            if dsh_revision(sid) != expected or directory != dsh_directory(sid):
+                raise ValueError(localize("这段对话已有变化，请重新打开删除菜单确认"))
+            # Stage the removal notification before touching the native log.
+            notice = pending / (".removal-" + uuid.uuid4().hex)
+            try:
+                dsh_groups.atomic_write(notice, json.dumps({"session": sid}).encode())
+                if directory:
+                    shutil.rmtree(directory)
+                if dsh_directory(sid):
+                    raise ValueError(localize("无法确认原生会话已删除，请刷新后重试。"))
+                for path in [cache, *metadata]:
+                    path.unlink(missing_ok=True)
+                os.replace(notice, pending / ("removed-" + sid + ".json"))
+            finally:
+                notice.unlink(missing_ok=True)
 
 
 def codex_family(sid):
@@ -229,11 +295,16 @@ def deletion(dispatch_id, session_id, conversation_id="", all_history=False, con
     # A process lock serializes confirmations without blocking unrelated dispatches.
     if not confirmation:
         with routing.connection(True) as db, dispatch_log.locked(path.with_suffix(".json.os-lock")):
-            _, group, executor, native, _, revision = deletion_plan(db, path, dispatch_id, session_id, scope)
-        return {"confirmation": revision, "count": len(group), "executor": executor, "native": bool(native)}
+            _, group, executor, native, _, revision, _ = deletion_plan(db, path, dispatch_id, session_id, scope)
+        owners = sorted({r.owner for r in group.values() if r.owner})
+        shared = len(owners) > 1 or bool(scope and any(r.owner != scope for r in group.values()))
+        return {"confirmation": revision, "count": len(group), "executor": executor, "native": bool(native),
+                "blocked_shared": bool(scope and shared), "owners": owners if not scope and shared else []}
     with dispatch_log.locked(path.with_suffix(".deletion.lock")):
         with routing.connection(True) as db, dispatch_log.locked(path.with_suffix(".json.os-lock")):
-            launches, group, executor, native, family, revision = deletion_plan(db, path, dispatch_id, session_id, scope)
+            launches, group, executor, native, family, revision, snapshot = deletion_plan(db, path, dispatch_id, session_id, scope)
+            if scope and any(r.owner != scope for r in group.values()):
+                raise ValueError(localize("该会话还关联其他对话。请在全部历史中核对删除范围。"))
             if confirmation != revision:
                 raise ValueError(localize("这段对话已有变化，请重新打开删除菜单确认"))
             for sid in family:
@@ -243,7 +314,12 @@ def deletion(dispatch_id, session_id, conversation_id="", all_history=False, con
                     raise ValueError(localize("这段原生会话的删除正在进行，请刷新后重试"))
         try:
             if native:
-                (delete_codex if executor == "codex" else delete_dsh)(native)
+                if executor == "codex":
+                    delete_codex(native)
+                elif snapshot is None:
+                    delete_dsh(native)
+                else:
+                    delete_dsh(native, snapshot)
         except Exception:
             with routing.connection(True) as db:
                 db.execute("DELETE FROM deleting_sessions WHERE revision=?", (revision,))
@@ -260,11 +336,18 @@ def deletion_plan(db, path, dispatch_id, session_id, scope):
     launch_by_id = {r["dispatch_id"]: r for r in launches if isinstance(r, dict) and r.get("dispatch_id")
                     and r.get("direction", "ag_to_codex") == "ag_to_codex"}
     records = {}
-    for row in db.execute("""SELECT id,conversation,executor,status,updated,resume,
+    for row in db.execute("""SELECT id,conversation,executor,status,updated,resume,native_session_id,
             json_extract(trace,'$.session_id') AS native, json_extract(trace,'$.resume_session_id') AS resumed,
             json_extract(trace,'$.handoff_from') AS handoff FROM jobs"""):
         launch = launch_by_id.get(row["id"], {}) if row["executor"] == "codex" else {}
-        sid = row["native"] or launch.get("session_id") or row["resumed"] or ("" if row["handoff"] else row["resume"])
+        registered = row["native_session_id"]
+        conflict = registered and row["native"] and registered != row["native"]
+        if conflict and (row["id"] == dispatch_id or session_id in (registered, row["native"])):
+            raise ValueError(localize("会话绑定不一致，已停止删除。"))
+        # Never downgrade an invalid native identifier to a ledger-only delete.
+        sid = registered or row["native"] or launch.get("session_id") or row["resumed"] or row["resume"]
+        if row["executor"] == "dsh" and row["handoff"] and row["handoff"] == sid:
+            sid = ""
         records[row["id"]] = Dispatch(row["executor"], sid or "", row["conversation"], row["status"], row["updated"])
     for did, r in launch_by_id.items():
         records.setdefault(did, Dispatch("codex", r.get("session_id") or "", "", r.get("status"), r.get("started_at")))
@@ -300,8 +383,10 @@ def deletion_plan(db, path, dispatch_id, session_id, scope):
         raise ValueError(localize("这段对话仍有未结束的派单，请等任务结束再删除"))
     if executor not in routing.EXECUTORS:
         raise ValueError(localize("无法确定这段对话使用的执行器"))
-    revision = hashlib.sha256(json.dumps(sorted(group.items()), ensure_ascii=True).encode()).hexdigest()
-    return launches, group, executor, native, family, revision
+    snapshot = dsh_revision(native) if executor == "dsh" and native else None
+    proof = [scope, dispatch_id, session_id, sorted(family), sorted(group.items()), snapshot]
+    revision = hashlib.sha256(json.dumps(proof, ensure_ascii=True).encode()).hexdigest()
+    return launches, group, executor, native, family, revision, snapshot
 
 
 def finish_deletion(db, group, launches):

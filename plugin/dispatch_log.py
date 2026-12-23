@@ -12,6 +12,10 @@ import sqlite3
 import sys
 import tempfile
 import time
+if __name__ == "__main__":
+    import runpy
+    runpy.run_path(str(Path(__file__).resolve().with_name("monitor_source.py")))["use_source"]()
+
 if __package__:
     from .monitor_language import localize
     from .codex_paths import codex_home
@@ -59,6 +63,10 @@ def worker_alive(pid):
         kernel.CloseHandle(wintypes.HANDLE(handle))
 
 
+class LockBusy(BlockingIOError):
+    """The file opened successfully but another process holds its lock."""
+
+
 @contextmanager
 def locked(path, *, wait=True, timeout=10):
     if os.name == "nt":
@@ -76,8 +84,10 @@ def locked(path, *, wait=True, timeout=10):
                     fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 break
             except OSError as exc:
-                if exc.errno not in (11, 13, 35, 36) or not wait or time.monotonic() >= deadline:
+                if exc.errno not in (11, 13, 35, 36):
                     raise
+                if not wait or time.monotonic() >= deadline:
+                    raise LockBusy(exc.errno, str(exc)) from exc
                 time.sleep(.025)
         yield handle
 

@@ -438,8 +438,13 @@ class Turn:
                 else:
                     if self.last_final_item:
                         self.detect(self.last_final_item)
-            elif turn.get("error"):
-                self.trace["events"].append(dict(kind="commentary", ts="", text=turn["error"]["message"]))
+            elif isinstance(turn.get("error"), dict):
+                message = turn["error"].get("message")
+                if isinstance(message, str) and message.strip():
+                    self.trace["events"].append(dict(kind="commentary", ts="", text=message))
+                    if self.end == "failed":
+                        # Later stderr diagnostics must not displace the server's actual failure.
+                        self.trace["error_detail"] = message.strip()[:600]
             self.finish_deadline = time.monotonic() + 3
             routing.close_open_questions_for_attempt(self.job["id"], self.job["attempt_id"], keep_text_for_continue=True)
 

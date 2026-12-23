@@ -17,6 +17,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 def chromium():
     candidates = [shutil.which(name) for name in ('chromium', 'google-chrome', 'chrome', 'msedge')]
+    if sys.platform == 'darwin':
+        for app in ('Google Chrome', 'Chromium', 'Microsoft Edge'):
+            candidates.append(Path('/Applications') / (app + '.app') / 'Contents/MacOS' / app)
     for base in ('PROGRAMFILES', 'PROGRAMFILES(X86)', 'LOCALAPPDATA'):
         for name in ('Google/Chrome/Application/chrome.exe', 'Microsoft/Edge/Application/msedge.exe'):
             candidates.append(Path(os.environ.get(base, '')) / name)
@@ -37,6 +40,35 @@ class QuietHandler(SimpleHTTPRequestHandler):
 
 
 class MultiTaskTests(unittest.TestCase):
+    def test_pending_in_another_chat_takes_priority_only_in_global_history(self):
+        from test_monitor import MonitorTests
+        host = MonitorTests()
+        host.setUp()
+        self.addCleanup(host.doCleanups)
+        self.addCleanup(host.tearDown)
+        server = host.load_server()
+        def poll(**options):
+            return server.get_codex_state(all_history=True, include_conversation_tasks=True,
+                                          **options).structuredContent
+        with server.routing.connection(True) as db:
+            db.execute("""INSERT INTO jobs(id,conversation,prompt,cwd,mode,effort,resume,executor,status,created,started,updated)
+                VALUES ('old','A','done','','read-only','low','','dsh','completed',1,1,2)""")
+        first = poll(overview_owner='A')
+        self.assertEqual(first['conversation_id'], 'A')
+        with server.routing.connection(True) as db:
+            db.executemany("""INSERT INTO jobs(id,conversation,prompt,cwd,mode,effort,resume,status,created,updated)
+                VALUES (?,?,'pick','','read-only','low','','pending',?,?)""",
+                [('one','B',3,3), ('two','C',4,4)])
+        for args in ({}, {'overview_owner':'A', 'last_fingerprint':first['fingerprint'], 'query':'done'}):
+            live = poll(**args)
+            self.assertEqual((live['conversation_id'], live['pending_choice']['dispatch_id']), ('B','one'))
+        self.assertIsNone(poll(conversation_id='A', overview_owner='B')['pending_choice'])
+        self.assertIsNone(server.get_codex_state(conversation_id='A').structuredContent['pending_choice'])
+        server.routing.cancel_pending('B','one')
+        self.assertEqual(poll(overview_owner='A')['pending_choice']['dispatch_id'], 'two')
+        server.routing.cancel_pending('C','two')
+        self.assertEqual(poll(overview_owner='A')['conversation_id'], 'A')
+
     def test_scoped_server_limits(self):
         # Reuse the monitor suite's isolated home, database and MCP host.
         from test_monitor import MonitorTests

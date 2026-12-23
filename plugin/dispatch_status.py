@@ -25,18 +25,20 @@ def _job(conversation, dispatch_id, db=None, *, page=None):
                 {attempt} AS attempt_id, json_extract(trace,'$.handoff_from') AS handoff_from,
                 json_extract(trace,'$.workdir') AS workdir, json_extract(trace,'$.model') AS trace_model,
                 json_extract(trace,'$.goal') AS goal,
+                json_extract(trace,'$.dsh_request') AS dsh_request,
                 coalesce({registered}json_extract(trace,'$.session_id'),'') AS session_id,
                 {interaction} AS interaction_revision,
                 coalesce(json_extract(trace,'$.worker'), json_extract(trace,'$.launch_pid')) AS pid,
                 substr(json_extract(trace,'$.final_message'),1,4001) AS reply,
                 length(json_extract(trace,'$.final_message')) AS reply_length, {page_sql} AS reply_page,
+                substr(json_extract(trace,'$.error_detail'),1,600) AS error_detail,
                 substr(json_extract(trace,'$.events[#-1].text'),1,600) AS last_note,
                 json_extract(trace,'$.event_store') AS journal
                 FROM jobs WHERE id=? AND conversation=?""", (*(page or ()), dispatch_id, conversation)).fetchone()
             if row:
                 job = dict(row)
                 job.update(routing.interaction_snapshot(db, dispatch_id, job["attempt_id"], version))
-                if job["status"] == "failed" and job["journal"]:
+                if job["status"] == "failed" and job["journal"] and not job["error_detail"]:
                     note = db.execute("""SELECT substr(json_extract(event,'$.text'),1,600) FROM job_events
                         WHERE job_id=? AND json_extract(event,'$.kind')='commentary'
                         ORDER BY seq DESC LIMIT 1""", (dispatch_id,)).fetchone()
@@ -139,6 +141,23 @@ def summary(conversation, dispatch_id, *, db=None, reconcile=True, final_message
                   handoff_from=job["handoff_from"] if native and native != job["handoff_from"] else None,
                   model=model, model_source=source, workdir=job["workdir"] or job["cwd"] or None,
                   updated_ms=job["updated"])
+    if native and job["executor"] == "dsh":
+        import dsh_context
+        turns = dsh_context.live(conversation, native, requests={job["dsh_request"]}).get("turns", [])
+        # Keep the dispatch outcome stable. A native message is separate context.
+        if turns:
+            latest = turns[-1]
+            if (latest["time"] >= (job["started"] or 0) and not latest.get("request", "").startswith("monitor-")
+                    and (not latest.get("request") or latest["request"] != job["dsh_request"])):
+                result["dsh_latest_turn"] = dict(seq=latest["seq"], time=latest["time"],
+                    status=latest.get("status"), prompt=latest.get("prompt", "")[:2000],
+                    reply=latest.get("reply", "")[:4000],
+                    truncated=len(latest.get("prompt", "")) > 2000 or len(latest.get("reply", "")) > 4000)
+                if latest.get("status") == "running":
+                    result.update(can_resume=False, resume_unavailable_reason="DSH session busy")
+    if job["executor"] == "dsh":
+        with (nullcontext(db) if db is not None else routing.connection()) as policy_db:
+            result.update(routing.dsh_alerts.public(policy_db, dispatch_id))
     if job["goal"]:
         result["goal"] = json.loads(job["goal"])
     pending = job["pending_questions"]
@@ -147,16 +166,17 @@ def summary(conversation, dispatch_id, *, db=None, reconcile=True, final_message
                   latest_question_reply=job["latest_question_reply"])
     if terminal:
         length = job["reply_length"] if job["reply"] else len(reply)
-        if paged:
-            part = job["reply_page"] if job["reply"] else reply[final_message_offset:final_message_offset + final_message_limit]
-            result.update(final_message=part, final_message_offset=final_message_offset,
-                          final_message_length=length, has_more=final_message_offset + len(part) < length)
-        else:
-            result["final_message"] = reply[:4000]
-        if length > 4000 or paged and result["has_more"]:
-            result["truncated"] = True
-            result["final_message_length"] = length
-        if job["status"] == "failed" and job["last_note"]:
-            result["error_detail"] = job["last_note"]
+        result["final_message"] = reply[:4000]
+        if length > 4000:
+            result.update(truncated=True, final_message_length=length)
+        if job["status"] == "failed" and (detail := job["error_detail"] or job["last_note"]):
+            result["error_detail"] = detail
+    # The optimistic lock covers the dispatch, not the particular page requested.
     result["revision"] = hashlib.sha256(json.dumps(result, sort_keys=True).encode()).hexdigest()
+    if terminal and paged:
+        part = job["reply_page"] if job["reply"] else reply[final_message_offset:final_message_offset + final_message_limit]
+        result.update(final_message=part, final_message_offset=final_message_offset,
+                      final_message_length=length, has_more=final_message_offset + len(part) < length)
+        if result["has_more"]:
+            result["truncated"] = True
     return result

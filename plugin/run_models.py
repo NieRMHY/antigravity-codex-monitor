@@ -180,11 +180,23 @@ def _dsh_turns(path, stamp):
     return turns
 
 
+def dsh_sessions():
+    """Keep the Windows extended path local to log I/O, never pass it to DSH."""
+    root = dsh_home() / "sessions"
+    if os.name != "nt":
+        return root
+    name = str(root)
+    if name.startswith(("\\\\?\\", "\\\\.\\")):
+        return root
+    if name.startswith("\\\\"):
+        return Path("\\\\?\\UNC\\" + name[2:])
+    return Path("\\\\?\\" + name) if root.is_absolute() else root
+
+
 def dsh_paths(sid):
     if not isinstance(sid, str) or not re.fullmatch(r"session-[\w-]+", sid):
         return ()
-    root = dsh_home() / "sessions"
-    return sorted(root.glob(f"*/{sid}/session.v*.jsonl*"), reverse=True)
+    return sorted(dsh_sessions().glob(f"*/{sid}/session.v*.jsonl*"), reverse=True)
 
 
 def dsh(job, trace):

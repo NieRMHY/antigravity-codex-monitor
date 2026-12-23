@@ -1,0 +1,105 @@
+/* Toolbar and conversation list. Use the existing route and executor colors. */
+.shell :is(#language-btn,#workspace-btn,#codex-quota-btn,#side-scope) {
+  background:var(--surface-subtle); color:var(--ink-2); border-color:transparent; border-radius:24px;
+}
+.shell :is(#language-btn,#workspace-btn,#codex-quota-btn,#side-scope):hover:enabled,
+.shell #codex-quota-btn[aria-expanded=true] {background:var(--surface-warm);color:var(--ink)}
+.shell #model-settings-btn:is(.has-preset,.follows-config),
+[data-route=dsh] .shell #model-settings-btn,.shell #follow-btn[aria-pressed=true] {
+  border-color:transparent; border-radius:10px;
+}
+.shell #model-settings-btn:hover:enabled,.shell #follow-btn:hover:enabled {border-color:color-mix(in srgb,currentColor 25%,transparent)}
+.shell .side-item {border-radius:11px}
+.shell .side-item.active .side-meta {color:var(--ink-2)}
+.shell .round-tag {background:transparent}
+.shell .sidebar {position:relative;isolation:isolate;background:color-mix(in srgb,var(--surface-subtle) 86%,var(--canvas))}
+.shell .sidebar::before {content:"";position:absolute;inset:auto 0 0;height:180px;background:var(--clay);opacity:.17;mask:url("data:image/svg+xml,%3Csvg%20xmlns%3D'http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg'%20viewBox%3D'0%200%20248%20180'%20fill%3D'none'%20stroke%3D'black'%20stroke-width%3D'.8'%3E%3Cpath%20d%3D'M-8%2085%20C74%2061%20102%20175%20174%2098%20S245%2028%20270%2050'%2F%3E%3Cpath%20d%3D'M-8%2091%20C74%2069%20102%20167%20174%2095%20S245%2032%20270%2056'%2F%3E%3Cpath%20d%3D'M-8%2097%20C74%2077%20102%20159%20174%2092%20S245%2036%20270%2062'%2F%3E%3Cpath%20d%3D'M-8%20103%20C74%2085%20102%20151%20174%2089%20S245%2040%20270%2068'%2F%3E%3Cpath%20d%3D'M-8%20109%20C74%2093%20102%20143%20174%2086%20S245%2044%20270%2074'%2F%3E%3Cpath%20d%3D'M-8%20115%20C74%20101%20102%20135%20174%2083%20S245%2048%20270%2080'%2F%3E%3Cpath%20d%3D'M-8%20121%20C74%20109%20102%20127%20174%2080%20S245%2052%20270%2086'%2F%3E%3Cpath%20d%3D'M-8%20127%20C74%20117%20102%20119%20174%2077%20S245%2056%20270%2092'%2F%3E%3Cpath%20d%3D'M-8%20133%20C74%20125%20102%20111%20174%2074%20S245%2060%20270%2098'%2F%3E%3Cpath%20d%3D'M-8%20139%20C74%20133%20102%20103%20174%2071%20S245%2064%20270%20104'%2F%3E%3Cpath%20d%3D'M-8%20145%20C74%20141%20102%2095%20174%2068%20S245%2068%20270%20110'%2F%3E%3Cpath%20d%3D'M-8%20151%20C74%20149%20102%2087%20174%2065%20S245%2072%20270%20116'%2F%3E%3C%2Fsvg%3E") center bottom / 100% auto no-repeat;pointer-events:none;z-index:-1}
+.shell .sidebar:has(.side-item:nth-of-type(n+5))::before,.shell .sidebar:has(.proj-group:nth-of-type(n+3))::before {display:none}
+.shell .side-item.active {background:var(--surface);border-color:var(--border-soft);box-shadow:inset 2px 0 0 var(--provider),0 3px 10px #00000008}
+.shell .side-item:not(.active):hover {background:var(--surface-warm)}
+.shell #side-search {border-radius:12px;background:var(--surface-warm)}
+.shell .chat-header {background:var(--canvas);border-color:var(--border-soft)}
+.shell #route-options {background:var(--surface-warm);box-shadow:inset 0 0 0 1px var(--border-soft)}
+.shell #route-options::before {box-shadow:inset 0 1px 0 #ffffff29,0 1px 3px #0002}
+.shell .thread-name {font-weight:620;letter-spacing:-.02em}
+.shell #model-settings-btn.has-preset,.shell #model-settings-btn.follows-config {background:var(--clay-soft);border-radius:24px}
+.shell #model-settings-btn.has-effort #model-entry-effort {background:var(--surface);color:var(--accent-text,var(--clay))}
+.shell :is(#follow-btn,#language-btn,#codex-quota-btn,#workspace-btn) {border-radius:24px}
+
+/* Dispatch and execution timeline */
+.shell .bubble-right {border-radius:18px 6px 18px 18px}
+.shell .bubble-dispatch {border-color:transparent;background:var(--bubble-ag);box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--ink) 3%,transparent)}
+.shell .avatar-cx {background:var(--surface);outline:1px solid var(--provider);box-shadow:0 0 0 4px var(--clay-soft)}
+.shell .trace-drawer {border-radius:14px}
+.shell .trace-body {border-color:transparent}
+.shell .step-note:not(.step-steer) {border-color:transparent;background:transparent}
+.shell .step-box:not([open]) summary:hover {background:var(--surface-warm);border-radius:8px}
+.shell .rich-body :not(pre)>code {border-radius:5px}
+.shell .trace-summary:focus-visible, .shell .step-box summary:focus-visible {outline-offset:-2px}
+.shell .trace-drawer:not(.is-running) {background:transparent;border-color:transparent}
+.shell .trace-summary[data-complete] {color:var(--ink-2);border-radius:11px;background:var(--surface-subtle)}
+.shell .trace-summary[data-complete] .trace-label {font-weight:510}
+.shell .trace-summary[data-complete]:hover {background:var(--surface-warm);color:var(--ink)}
+.shell .trace-summary .success-tick {color:var(--sage)}
+.shell .trace-body {--wire:color-mix(in srgb,var(--provider) 32%,var(--border-soft))}
+.shell .trace-body>.step {position:relative}
+.shell .trace-body>.step::before,.shell .trace-body>.step::after {content:"";pointer-events:none;position:absolute;left:4px;top:16px;translate:-50% 0}
+.shell .trace-body>.step:not(:last-child)::before {height:calc(100% + 7px);width:1px;background:var(--wire)}
+.shell .trace-body>.step::after {width:5px;height:5px;border-radius:50%;background:var(--canvas);border:1.5px solid var(--provider);box-shadow:0 0 0 3px var(--canvas);top:13px}
+.shell .trace-body>.step:last-child::after {background:var(--provider)}
+.shell .trace-body>.step-note:not(.step-steer)::after {top:23px}
+.shell .trace-body>.step-note:not(.step-steer):not(:last-child)::before {top:26px;height:calc(100% - 1px)}
+@media(max-width:480px){
+  .shell .trace-body>.step>.step-box summary {padding-inline:5px;gap:4px}
+}
+.shell .trace-body>.step-note::before,.shell .trace-body>.step-note::after {left:3px}
+.shell .trace-body>.step-note:not(.step-steer)>.step-icon {visibility:hidden}
+.shell .trace-body>.step-note:not(.step-steer) .step-text {position:relative;left:-6px}
+.shell .trace-body>.step>.step-box {margin-inline-start:15px;border-radius:11px;border:1px solid transparent}
+.shell .trace-body>.step>.step-box:not([open]) {background:transparent}
+.shell .trace-body>.step>.step-box[open] {border-color:var(--border-soft);background:var(--surface);box-shadow:var(--shadow-sm)}
+.shell .trace-body>.step>.step-box summary:hover {background:var(--surface-warm)}
+.shell .step-box .step-icon.mono {color:var(--provider)}
+.shell .step-box .step-pill {border-radius:20px}
+
+/* Result and file links */
+.shell .round-pair .reply-card {background:var(--surface);border-color:transparent;border-radius:17px;box-shadow:0 0 0 1px var(--border-soft),0 3px 12px #00000007;position:relative}
+.shell .round-pair .reply-card::before {content:"";position:absolute;left:-1px;top:21px;width:3px;height:23px;border-radius:3px;background:var(--provider)}
+.shell .reply-card .touched-chip {border-color:transparent;color:var(--ink-2);border-radius:8px;background:var(--surface-warm)}
+.shell .round-pair .reply-card .rich-body :not(pre)>code {color:var(--accent-text,var(--clay));background:var(--clay-soft)}
+
+/* Receipt and watch drawer */
+#inspection-dialog .iw-list label:hover {background:var(--surface-warm)}
+#inspection-dialog .iw-list input {border-radius:50%;appearance:none;border:1px solid var(--ink-3);background:var(--surface)}
+#inspection-dialog .iw-list input:checked {background:var(--action);border-color:var(--action)}
+#inspection-dialog .iw-list input:checked::after {content:"";display:block;width:4px;height:8px;border:solid var(--on-action);border-width:0 2px 2px 0;transform:translate(4px,1px) rotate(45deg)}
+#inspection-dialog .iw-tags button {border-radius:20px;background:var(--clay-soft);border-color:transparent;color:var(--accent-text,var(--clay))}
+#inspection-dialog input[type=search] {background:var(--surface-warm);border-color:transparent;border-radius:10px}
+#inspection-dialog :is(input,textarea)::placeholder {color:var(--ink-2)}
+#inspection-dialog .iw-pair input[type=number] {background:var(--surface);border:1px solid var(--border-soft);box-shadow:var(--shadow-sm);color:var(--ink);font-weight:550;border-radius:9px;padding:2px 9px;font-variant-numeric:tabular-nums}
+#inspection-dialog .iw-options summary {font-weight:550}
+#inspection-dialog #iw-content [data-operation=disable] {background:none;border-color:transparent;color:var(--ink-2);text-decoration:none}
+#inspection-dialog #iw-content [data-operation=disable]:hover {color:var(--ink)}
+#inspection-dialog .iw-list label:has(:checked) {background:var(--clay-soft)}
+#inspection-dialog .iw-list em {display:flex;align-items:center;gap:5px}
+#inspection-dialog .iw-list em::before {content:"";width:5px;height:5px;border-radius:50%;background:var(--state-color,var(--ink-3))}
+#inspection-dialog .iw-list label[data-state=running] em {--state-color:var(--clay)}
+#inspection-dialog .iw-list label[data-state=failed] em {--state-color:var(--crimson)}
+#inspection-dialog .iw-list label[data-state=completed] em {--state-color:var(--sage)}
+#inspection-dialog #iw-content section>.iw-row small {color:var(--accent-text,var(--clay));font-variant-numeric:tabular-nums;font-weight:600}
+#inspection-dialog .iw-options[open] summary {color:var(--accent-text,var(--clay))}
+
+@media(prefers-reduced-motion:no-preference) {
+  #inspection-dialog button,.shell #language-btn,.shell #workspace-btn,.shell #codex-quota-btn {transition:background-color .16s,color .16s,border-color .16s}
+  #inspection-dialog .iw-list input:checked::after {animation:trail-check .18s ease-out}
+  .shell details.trace-drawer[open]>.trace-body {animation:trail-in .21s ease-out}
+  .shell .trace-body>.step::after {transition:background .15s,box-shadow .15s}
+  .shell .trace-body>.step:hover::after {background:var(--provider);box-shadow:0 0 0 4px var(--clay-soft)}
+  @keyframes trail-in {from{opacity:.3;transform:translateY(-3px)}}
+  @keyframes trail-check {from{opacity:.2;scale:.75}}
+}
+@media(max-height:650px),(forced-colors:active){.shell .sidebar::before{display:none}}
+@media (forced-colors:active) {
+  #inspection-dialog .iw-list input {appearance:auto}
+  #inspection-dialog .iw-list input::after {display:none}
+}

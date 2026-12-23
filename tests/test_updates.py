@@ -147,6 +147,148 @@ class UpdateTests(unittest.TestCase):
         self.assertEqual(status["release_highlights"], ["使用 Git 子模块", "续跑改进"])
         self.assertEqual(updates.release_highlights(None), [])
 
+    def test_same_version_code_changes_require_reload_but_preferences_do_not(self):
+        entry = self.target / "server.py"
+        entry.write_bytes(b"version = 1")
+        before = updates.MonitorUpdates(self.target)
+        (self.target / "workspace-names.json").write_bytes(b"{}")
+        (self.target / "mcp_config.json").write_bytes(b"{}")
+        entry.write_bytes(b"version = 1")
+        self.assertFalse(before.local_state()["reload_required"])
+        replacement = self.target / "new"
+        replacement.write_bytes(b"version = 2")
+        stamp = entry.stat().st_mtime_ns
+        os.utime(replacement, ns=(stamp, stamp))
+        replacement.replace(entry)
+        result = before.local_state()
+        self.assertEqual(result["installed_version"], result["loaded_version"])
+        self.assertNotEqual(result["installed_build"], result["loaded_build"])
+        self.assertTrue(result["reload_required"])
+        with patch.object(updates, "latest_release") as network, self.assertRaises(ValueError):
+            before.install("2.0.0")
+        network.assert_not_called()
+        after = updates.MonitorUpdates(self.target)
+        self.assertFalse(after.local_state()["reload_required"])
+        (self.target / "ui").mkdir()
+        (self.target / "ui/app.html").write_bytes(b"<html>new</html>")
+        self.assertTrue(after.local_state()["reload_required"])
+        (self.target / "ui/app.html").unlink()
+        self.assertFalse(after.local_state()["reload_required"])
+
+    def test_manifest_failure_pauses_both_executors_until_verified(self):
+        import routing
+        manifest = self.target / "plugin.json"
+        original = manifest.read_bytes()
+        entry = self.target / "server.py"
+        entry.write_bytes(b"old")
+        manager = updates.MonitorUpdates(self.target)
+        self.assertFalse(manager.runtime_state(poll=True)["reload_required"])
+        with patch.object(updates, "monitor", manager):
+            for bad in (None, b"{", b"\xff", b"null", b"{}", b'{"name":"other","version":"1.1.2"}',
+                        b'{"name":"antigravity-codex-monitor","version":"bad","version":"1.1.2"}',
+                        *[json.dumps({"name":updates.NAME, "version":v}).encode()
+                          for v in (None, [1], "broken", "1.2", 1)]):
+                with self.subTest(manifest=bad):
+                    if bad is None:
+                        manifest.unlink()
+                    else:
+                        manifest.write_bytes(bad)
+                    self.assertEqual(manager.runtime_state(poll=True)["runtime_error"], "manifest")
+                    for executor in ("codex", "dsh"):
+                        with self.assertRaisesRegex(ValueError, "plugin.json"):
+                            routing.start_job(None, "never-start", executor)
+                    state = manager.runtime_state(poll=True)
+                    self.assertEqual(state["runtime_error"], "manifest")
+                    self.assertEqual(state["installed_version"], "")
+                    self.assertTrue(state["reload_required"])
+                    self.assertTrue(updates.MonitorUpdates(self.target).runtime_state()["reload_required"])
+                    manifest.write_bytes(original)
+                    self.assertFalse(manager.runtime_state(poll=True)["reload_required"])
+            entry.write_bytes(b"new")
+            manifest.unlink()
+            cold = updates.MonitorUpdates(self.target)
+            self.assertTrue(manager.local_state()["reload_required"])
+            manifest.write_bytes(original)
+            self.assertTrue(manager.local_state()["reload_required"])
+            self.assertTrue(cold.runtime_state()["reload_required"])
+            self.assertFalse(updates.MonitorUpdates(self.target).runtime_state()["reload_required"])
+            entry.write_bytes(b"old")
+            self.assertFalse(manager.local_state()["reload_required"])
+
+    def test_unreadable_installation_recovers_without_caching_an_error(self):
+        manifest = self.target / "plugin.json"
+        read = Path.read_bytes
+        def deny(path):
+            if path == manifest:
+                raise PermissionError("busy")
+            return read(path)
+        with patch.object(Path, "read_bytes", deny), patch.object(updates, "latest_release") as network:
+            state = self.manager.check(manual=True)
+            network.assert_not_called()
+            self.assertTrue(state["reload_required"])
+            self.assertEqual(state["runtime_error"], "manifest")
+        with patch.object(updates, "runtime_build", return_value=""):
+            self.assertEqual(self.manager.runtime_state()["runtime_error"], "files")
+        self.assertFalse(self.manager.runtime_state(poll=True)["reload_required"])
+
+    def test_manifest_change_during_digest_blocks_admission(self):
+        digest = updates.runtime_build
+        def interrupted(root):
+            result = digest(root)
+            (root / "plugin.json").write_bytes(b"{")
+            return result
+        with patch.object(updates, "runtime_build", side_effect=interrupted):
+            state = self.manager.runtime_state()
+        self.assertTrue(state["reload_required"])
+        self.assertEqual(state["runtime_error"], "manifest")
+
+    def test_same_identity_in_place_edit_and_rollback_recheck_bytes(self):
+        entry = self.target / "server.py"
+        entry.write_bytes(b"one")
+        before = updates.MonitorUpdates(self.target)
+        stamp = entry.stat()
+        with patch.object(updates.time, "monotonic", return_value=10):
+            self.assertFalse(before.runtime_state(poll=True)["reload_required"])
+            entry.write_bytes(b"two")
+            os.utime(entry, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+            self.assertEqual(entry.stat().st_ino, stamp.st_ino)
+            self.assertTrue(before.local_state()["reload_required"])
+            self.assertTrue(before.runtime_state(poll=True)["reload_required"])
+            entry.write_bytes(b"one")
+            os.utime(entry, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+            self.assertFalse(before.runtime_state()["reload_required"])
+            entry.write_bytes(b"two")
+            os.utime(entry, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+        with patch.object(updates.time, "monotonic", return_value=13.1):
+            self.assertTrue(before.runtime_state(poll=True)["reload_required"])
+        self.assertFalse(updates.MonitorUpdates(self.target).runtime_state()["reload_required"])
+
+    @unittest.skipUnless(importlib.util.find_spec("mcp"), "installed MCP SDK required")
+    def test_mcp_reload_ignores_old_equal_size_timestamp_bytecode(self):
+        import py_compile
+        import shutil
+        root = self.base / "helper"
+        shutil.copytree(ROOT / "plugin", root, ignore=shutil.ignore_patterns("__pycache__"))
+        for name in ("monitor_source.py", "monitor_language.py"):
+            module = root / name
+            source, stamp = module.read_bytes(), module.stat()
+            module.write_bytes(b"raise RuntimeError('stale cached module')\n".ljust(len(source), b" "))
+            os.utime(module, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+            py_compile.compile(str(module), doraise=True,
+                               invalidation_mode=py_compile.PycInvalidationMode.TIMESTAMP)
+            module.write_bytes(source)
+            os.utime(module, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+        env = dict(os.environ, ANTIGRAVITY_MONITOR_VERIFY_READ_ONLY="1", CODEX_MONITOR_ENABLE_HTTP="0",
+                   PYTHONPATH=str(root), DSH_HOME=str(self.base / "dsh"))
+        entries = [str(root / "server.py")]
+        if os.name == "nt":
+            entries.extend([entries[0].upper(), entries[0].lower()])
+        for entry in entries:
+            with self.subTest(entry=entry):
+                result = subprocess.run([sys.executable, "-B", entry], cwd=self.base, env=env,
+                                        input=b"", capture_output=True, timeout=30)
+                self.assertEqual(result.returncode, 0, result.stderr[-600:])
+
     def test_checks_share_metadata_and_keep_migration_visible_offline(self):
         latest = {"version": "2.10.0"}
         with patch.object(updates, "latest_release", return_value=latest) as api, patch.object(updates, "fetch_package") as download:
@@ -262,6 +404,23 @@ class UpdateTests(unittest.TestCase):
             try:
                 port = server.server_port
                 conn = HTTPConnection("127.0.0.1", port, timeout=5)
+                with patch.object(updates, "latest_release") as network:
+                    conn.request("GET", "/api/health")
+                    response = conn.getresponse()
+                    self.assertEqual(response.status, 200)
+                    status = json.loads(response.read())
+                    self.assertTrue(status['ok'])
+                    self.assertEqual(status['pid'], os.getpid())
+                    self.assertEqual(status['loaded_build'], status['installed_build'])
+                    self.assertEqual(status['listener']['state'], 'inactive')
+                    with patch.object(updates, "monitor", self.manager):
+                        (self.target / "plugin.json").unlink()
+                        conn.request("GET", "/api/health")
+                        invalid = json.load(conn.getresponse())
+                        self.assertFalse(invalid['ok'])
+                        self.assertTrue(invalid['reload_required'])
+                        self.assertEqual(invalid['runtime_error'], 'manifest')
+                    network.assert_not_called()
                 headers = {"Content-Type": "application/json", "X-Monitor-Action": "update"}
                 with patch.object(dashboard_server.cli_updates, "check", return_value={"available_version": "2.1.1"}) as check, \
                      patch.object(updates.monitor, "install", return_value={"installed_version": "2.1.1"}) as install:

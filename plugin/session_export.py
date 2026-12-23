@@ -95,7 +95,7 @@ def _native(job, sid):
     if not sid or not job["started"]:
         return
     if job["executor"] == "dsh":
-        base = (run_models.dsh_home() / "sessions").resolve()
+        base = run_models.dsh_sessions().resolve()
         matches = [
             p
             for p in run_models.dsh_paths(sid)

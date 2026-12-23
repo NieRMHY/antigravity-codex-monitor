@@ -34,7 +34,7 @@ class CliUpdateTests(unittest.TestCase):
                                      ANTIGRAVITY_MONITOR_CODEX_PATH=""))
         root = self.home / "monitor"
         root.mkdir()
-        (root / "plugin.json").write_text('{"version":"2.7.2"}')
+        (root / "plugin.json").write_text(json.dumps({"name": updates.NAME, "version": "2.7.2"}))
         (root / "mcp_config.json").write_text('{}')
         self.mock(patch.object(updates, "monitor", updates.MonitorUpdates(root)))
         self.mock(patch.object(cli, "_checked", float("-inf")))
@@ -53,6 +53,46 @@ class CliUpdateTests(unittest.TestCase):
         self.mock(patch.object(executables, "terminal_codex", return_value=str(self.binary)))
         self.folder = self.mock(patch.object(cli, "_update_directory", return_value=self.home / "bin"))
         self.run = self.mock(patch.object(cli, "_run_update", return_value=0))
+
+    def test_npm_manual_only_and_exact_version(self):
+        prefix = self.home / "npm"
+        package = (prefix if sys.platform == "win32" else prefix / "lib") / "node_modules/@openai/codex"
+        (package / "bin").mkdir(parents=True)
+        (package / "package.json").write_text('{"name":"@openai/codex"}')
+        entry = package / "bin/codex.js"
+        entry.touch()
+        if sys.platform == "win32":
+            shim = prefix / "codex.cmd"
+            shim.write_bytes(br'"%dp0%\node_modules\@openai\codex\bin\codex.js" %*')
+            (prefix / "node.exe").touch()
+            npm = prefix / "node_modules/npm/bin/npm-cli.js"
+            npm.parent.mkdir(parents=True)
+            npm.touch()
+            self.mock(patch.dict(os.environ, PATH=str(prefix)))
+        else:
+            shim = prefix / "bin/codex"
+            shim.parent.mkdir()
+            shim.symlink_to(entry)
+            self.mock(patch.object(cli.shutil, "which", return_value="/usr/bin/npm"))
+        self.probe["path"] = str(shim)
+        executables.executable.return_value = executables.terminal_codex.return_value = str(shim)
+        def upgrade(cmd, **kwargs):
+            self.assertIn("@openai/codex@0.177.3", cmd)
+            self.assertEqual(cmd[cmd.index("--prefix")+1], str(prefix))
+            self.probe["version"] = "codex-cli 0.177.3"
+            return MagicMock(returncode=0)
+        # Mock only the updater. Desktop detection uses its own subprocess
+        # for macOS Launch Services and must not be counted as an npm install.
+        with patch.object(cli, "subprocess", wraps=cli.subprocess) as child:
+            run = child.run
+            run.side_effect = upgrade
+            self.assertTrue(cli.status("0.177.3")["npm_update"])
+            with self.assertRaises(ValueError):
+                cli.manage("npm", "0.177.2")
+            cli.manage("auto", "0.177.3")
+            run.assert_not_called()
+            self.assertFalse(cli.manage("npm", "0.177.3")["cli"]["failed"])
+            run.assert_called_once()
 
     def test_threshold_offline_and_stable_releases(self):
         for current, latest, warning, available in (
@@ -372,7 +412,7 @@ CLI_PAGE = PAGE.split("async function start(){")[0].replace(
   }
   if(false)return reply(""") + r'''
 const actions=[],checks=[];
-const statusData={installed_version:'2.7.2', cli:{current:'0.172.0',latest:'0.177.3',minimum:'0.177.1',
+const statusData={installed_version:'2.7.2', cli:{current:'0.172.0',latest:'0.177.2',minimum:'0.177.1',
   terminal:'0.172.0',terminal_update:true,monitor_update:true,can_install:true,
   below_minimum:true,has_update:true,supported:true,separate:false,auto_enabled:false}};
 function hit(selector) {
@@ -402,13 +442,16 @@ function checkMinimum(){
 }
 async function run(){
   frame.src='panel.html';
-  await show();
+  await until(()=>q('#cli-badge')?.dataset.tone==='old'&&!q('#cli-badge').disabled,'startup badge');
+  check(!q('#release-dialog').open,'CLI update opened at startup');
+  hit('#cli-badge');await show();
   check(!q('#cli-warning').hidden&&q('#cli-warning').textContent.includes('0.172.0'),'minimum warning');
   check(!q('#cli-auto').checked&&actions.length===0,'unexpected automatic update');
-  hit('#release-later');
-  check(q('#cli-badge').dataset.tone==='old','old CLI badge');
-  const savedCli=frame.contentWindow.localStorage.getItem('ag_monitor_deferred_cli');
-  check(checks.join(',')==='both'&&!!savedCli,'startup check');
+  hit('#cli-skip');
+  check(q('#cli-badge').dataset.tone==='old'&&!q('#cli-new').textContent,'skipped version, minimum retained');
+  const savedCli=frame.contentWindow.localStorage.getItem('ag_monitor_skipped_cli_version');
+  check(checks.join(',')==='both,cli'&&savedCli===statusData.cli.latest,'startup check');
+  statusData.cli.latest='0.177.3';
   Object.assign(statusData.cli,{current:'0.177.1',below_minimum:false,separate:true});
   statusData.localized_highlights={'zh-CN':['🔴 修复模型','其他更新'],en:['Models fixed','Other updates']};
   function pluginCheck(){
@@ -423,7 +466,7 @@ async function run(){
       doc().documentElement.dataset.theme=english?'dark':'light';
       const before=checks.length;
       const cliText=q('#cli-badge').textContent;
-      const dismissed=frame.contentWindow.localStorage.getItem('ag_monitor_deferred_cli');
+      const dismissed=frame.contentWindow.localStorage.getItem('ag_monitor_skipped_cli_version');
       delete statusData.available_version;
       pluginCheck();
       await until(()=>q('#release-toast').textContent===(english?'Already up to date: v2.7.2':'已经是最新版 v2.7.2'),'plugin toast');
@@ -437,7 +480,7 @@ async function run(){
       check(['color','fontWeight','backgroundColor','borderInlineStart','listStyleType'].every(key=>style(lead)[key]===style(rest)[key]),'uniform release notes');
       check(q('#release-cli').hidden && !q('#release-install').hidden && !q('#cli-install').offsetWidth,'plugin only dialog');
       hit('#release-later');
-      check(frame.contentWindow.localStorage.getItem('ag_monitor_deferred_cli')===dismissed,'dismissing Monitor changed CLI');
+      check(frame.contentWindow.localStorage.getItem('ag_monitor_skipped_cli_version')===dismissed,'dismissing Monitor changed CLI');
       hit('#cli-badge');await show();
       check(checks.slice(before).join(',')==='monitor,monitor,cli','manual targets '+checks);
       check(q('#cli-install').offsetWidth>0 && q('#release-notes').hidden,'CLI controls only');
@@ -471,6 +514,7 @@ async function run(){
   check(q('#cli-install').hidden&&q('#cli-detail').textContent.includes('latest stable CLI'),'CLI latest details');
   hit('#release-later');
   Object.assign(statusData.cli,{current:'0.177.0',below_minimum:true,has_update:true,monitor_update:true,can_install:true});
+  statusData.cli.latest='0.177.3';
   hit('#cli-badge');await show();
   hit('#cli-install');
   await until(()=>q('#cli-install').hidden&&q('#cli-result').textContent.includes('updated'),'upgrade old CLI in place');

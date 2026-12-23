@@ -79,7 +79,28 @@ def history_previews(state, focus):
             session["history_preview"] = True
 
 
+def _question_text(items):
+    return json.dumps(items, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+
+
+def _bound_questions(state, max_bytes):
+    # Never turn a truncated approval choice into an actionable button.
+    for notice in state.get("pending_questions", []):
+        for name in ("question", "header"):
+            if isinstance(notice.get(name), str) and len(notice[name]) > 200:
+                notice[name] = notice[name][:200] + "…"
+    for session in state.get("sessions", []):
+        for turn in session.get("turns", []):
+            for question in turn.get("pending_questions", []):
+                items = question.get("questions")
+                if items and _payload_size(items) > min(16384, max_bytes // 8):
+                    question["detail_revision"] = _text_revision(_question_text(items))
+                    summary = items[0].get("question") or items[0].get("title") or ""
+                    question["questions"] = [{"question": str(summary)[:320] + "…"}]
+
+
 def _fit_state(state, max_bytes, session_id="", dispatch_id=""):
+    _bound_questions(state, max_bytes)
     if state.get("codex_quota") is None:
         state.pop("codex_quota", None)
     try:
@@ -233,7 +254,8 @@ def _fit_state(state, max_bytes, session_id="", dispatch_id=""):
         if _payload_size(state) <= max_bytes:
             return state
     # At the smallest budgets preserve the focused turn, its action tokens and the poll fingerprint.
-    for key in ("supports_history_previews", "language", "opened_at_ms", "server_time_ms", "write_sandbox"):
+    for key in ("runtime", "supports_overview_owner", "supports_history_previews",
+                "language", "opened_at_ms", "server_time_ms", "write_sandbox"):
         if key in state:
             state.pop(key)
             if _payload_size(state) <= max_bytes:
@@ -242,14 +264,21 @@ def _fit_state(state, max_bytes, session_id="", dispatch_id=""):
 
 
 def turn_text_page(snapshot, session_id, turn_id, dispatch_id, field, revision, start, max_bytes):
-    if field not in ("prompt", "final_message"):
+    if field not in ("prompt", "final_message") and not (isinstance(field, str) and field.startswith("question:") and dispatch_id):
         raise ValueError(localize("无效的任务文本类型"))
     turn = next((t for s in snapshot["sessions"] if s["session_id"] == session_id
                  for t in s["turns"] if t["turn_id"] == turn_id and
                  (not dispatch_id or t.get("dispatch_id") == dispatch_id)), None)
     if turn is None:
         raise ValueError(localize("找不到当前范围内的这轮任务"))
-    value = turn.get(field, "")
+    if field.startswith("question:"):
+        qid = field.partition(":")[2]
+        item = next((q for q in turn.get("pending_questions", []) if q["question_id"] == qid), None)
+        if not item:
+            raise ValueError(localize("任务文本已更新，请刷新后重试"))
+        value = _question_text(item["questions"])
+    else:
+        value = turn.get(field, "")
     if not revision or _text_revision(value) != revision:
         raise ValueError(localize("任务文本已更新，请刷新后重试"))
     if not 0 <= start < len(value):
@@ -264,9 +293,10 @@ def turn_text_page(snapshot, session_id, turn_id, dispatch_id, field, revision, 
             "next": end if end < len(value) else None}
 
 
-def event_page(snapshot, session_id, turn_id, before, max_bytes):
+def event_page(snapshot, session_id, turn_id, before, max_bytes, dispatch_id=""):
     turn = next((t for s in snapshot["sessions"] if s["session_id"] == session_id
-                 for t in s["turns"] if t["turn_id"] == turn_id), None)
+                 for t in s["turns"] if t["turn_id"] == turn_id and
+                 (not dispatch_id or t.get("dispatch_id") == dispatch_id)), None)
     if turn is None:
         raise ValueError(localize("找不到当前范围内的这轮任务"))
     events = turn.get("events", [])

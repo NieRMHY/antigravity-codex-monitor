@@ -1,4 +1,9 @@
 """Run one claimed dispatch outside the lifetime of its MCP panel."""
+if __name__ == "__main__":
+    from pathlib import Path
+    import runpy
+    runpy.run_path(str(Path(__file__).resolve().with_name("monitor_source.py")))["use_source"]()
+
 from monitor_language import localize
 from contextlib import ExitStack, nullcontext
 import json
@@ -6,6 +11,7 @@ import os
 from pathlib import Path
 import re
 import queue
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -93,8 +99,9 @@ def save(job, trace, status="running", *, native_session=None):
             if event_followup.watched(db, job["id"]):
                 db.execute("UPDATE event_watches SET dirty=1 WHERE dispatch=? AND owner=?", (job["id"], job["conversation"]))
         if status != "running":
+            status = db.execute("SELECT status FROM jobs WHERE id=?", (job["id"],)).fetchone()[0]
             routing.release_resources(db, job["id"], attempt)
-            candidate = trace.get("_text_question")
+            candidate = trace.get("_text_question") if status == "completed" else None
             if candidate:
                 routing._record_question(db, job["conversation"], job["id"], None, attempt_id=attempt or "",
                     kind="text_question", source="text", source_event_key="final-text",
@@ -143,7 +150,7 @@ def capture_final_question(trace, record, item=None):
 
 def project_event(trace, record, stamp, *, detect_final=True):
     kind = record.get("type")
-    if kind in ("context", "accepted", "rejected"):
+    if kind in ("context", "accepted", "rejected", "checkout_unchanged"):
         return dsh_native.project(trace,record,stamp)
     if kind == "session":
         trace["session_id"] = record.get("sessionId", "")
@@ -272,6 +279,8 @@ def run_dsh(job, trace, diagnostics, control=None):
             next_report = time.monotonic() + interval
             control_sent = False
         native = dsh_native.prepare(job,trace,private,env) if job.get("dsh_options") is not None else None
+        if job.get("notify_turn") and not native:
+            raise ValueError("Turn notifications require a native DSH session.")
         if native:
             args, body = native
         else:
@@ -364,18 +373,27 @@ def run_dsh(job, trace, diagnostics, control=None):
                         try:
                             names = workspace_names.WorkspaceNames([job["conversation"]])
                             title = names.for_dispatch(job["conversation"], cwd, job["prompt"])
-                            group = options.get("group", "original")
+                            group = "existing" if options.get("group") == "existing" else "project"
                             source = dsh_options.source_project(job["conversation"], cwd, job.get("workspace_source")) if group == "project" else None
+                            if options.get("scratch"):
+                                source = trace.get("dsh_origin")
                             dsh_groups.enqueue(session, cwd, title, group=group, source=str(source or ""),
-                                target=options.get("target",""), name=options.get("name",""),
+                                imported=bool(options.get("imported") or options.get("native_imported")),
+                                automatic=bool(options.get("project_bound") or group == "project"),
+                                skipLocal=options.get("skip_local"), scratch=options.get("scratch"),
                                 conversation=job["conversation"], dispatch=job.get("id",""), resume=bool(job.get("resume")),
                                 chat=str(names.titles.get(job["conversation"]) or "")[:100],
                                 native_origin=trace.get("dsh_origin"),summary=workspace_names.prompt_title(re.sub(
                                     r"(?i)(?:sk-[\w-]{8,}|(?:password|api[_-]?key|token|密码|密钥)\s*[:=：]\s*\S+)", "…", job["prompt"]))[:72])
-                            if group == "original":
-                                names.sync_title(cwd, title)
                         except OSError as error:
                             trace["events"].append(dict(kind="commentary", ts="", text=localize("DSH 工作区登记失败：{0}", error)))
+                elif native and job.get("notify_turn") and record.get("type")=="monitor_alert":
+                    try:
+                        with routing.connection(True) as db:
+                            routing.dsh_alerts.enqueue(db,job["id"],job["attempt_id"],record.get("sessionId"),
+                                                      record.get("callId"),record.get("data"))
+                    except (ValueError, OSError, sqlite3.Error):
+                        trace["events"].append(dict(kind="commentary", ts="", text="Monitor rejected a DSH alert."))
                 elif native and record.get("type") == "final" and current_assistant_message(trace, record):
                     trace.update(dsh_delivery="finished", dsh_end_seq=record.get("seq"))
                     project_event(trace,record,routing.now_ms(),detect_final=not goal_mode)
@@ -464,7 +482,7 @@ def run_codex(job, trace, diagnostics):
     cli = routing.executable("codex")
     if not cli:
         raise ValueError(localize("找不到 Codex 启动程序"))
-    if os.environ.get("ANTIGRAVITY_MONITOR_CODEX_TRANSPORT") != "exec":
+    if os.environ.get(routing.TRANSPORT_ENV) != "exec":
         import codex_app_server
         return codex_app_server.run(cli, job, trace, diagnostics, sys.modules[__name__])
     import model_catalog
@@ -541,6 +559,8 @@ def run_codex(job, trace, diagnostics):
             if code:
                 trace["events"].append(dict(kind="commentary", ts="",
                     text=error_message or localize("Codex CLI 退出，状态码 {0}。", code)))
+                if error_message:
+                    trace["error_detail"] = error_message[:600]
     if code in (130, 137, 143, -1073741510, 3221225786) or code < 0:
         return "aborted"
     return "completed" if code == 0 else "failed"
@@ -590,6 +610,8 @@ def main(job_id, attempt=None):
             return
         attempt = job["attempt_id"]
         config = db.execute("SELECT config FROM dsh_tasks WHERE id=?", (job_id,)).fetchone() if version>=20 else None
+        if job["executor"] == "dsh" and config and config[0] and json.loads(config[0]).get("permission") == "read-only":
+            job = dict(job, mode="read-only")
         launch = json.loads(job["trace"])
         planned = launch.get("workspace_plan")
         parent = launch.get("wait_for_parent")
@@ -637,6 +659,8 @@ def main(job_id, attempt=None):
                 trace["source_workdir"] = str(native_dir)
                 if job["executor"] == "dsh":
                     if not (dsh_native.descriptor() or dsh_native.available()):
+                        if config and config[0] and json.loads(config[0]).get("imported"):
+                            raise ValueError("DSH native resume requires Desktop or SDK-Preset")
                         job = dsh_handoff(job, trace)
             save(job, trace)
             job = dict(job)
@@ -649,7 +673,12 @@ def main(job_id, attempt=None):
                 job["dsh_options"] = json.loads(config[0])
             check_cancel()
             if job["executor"] == "dsh":
-                status = run_dsh(job, trace, diagnostics, control)
+                import dsh_watch
+                if dsh_watch.await_setup(job,trace):
+                    publish_session(job,trace,trace["session_id"])
+                    status="completed"
+                else:
+                    status = run_dsh(job, trace, diagnostics, control)
             else:
                 status = run_codex(job, trace, diagnostics)
             if status == "failed":

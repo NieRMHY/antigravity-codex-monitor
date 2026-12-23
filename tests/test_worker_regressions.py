@@ -216,6 +216,14 @@ else:
         finally:
             (self.root / "finish").touch()
 
+    def test_idle_host_reaps_completed_worker_without_next_launch(self):
+        self.install_fixture("""print('{"type":"final","reason":{"kind":"completed"},"text":"done"}')""")
+        routing.prepare("chat", "idle", "read", str(self.root), "read-only")
+        worker, = self.workers
+        # No explicit poll or wait from the test while watching the process.
+        self.wait_for(lambda: worker.returncode is not None)
+        self.assertEqual(dispatch_status.summary("chat", "idle")["status"], "completed")
+
     def test_retry_removes_events_from_failed_workspace_attempt(self):
         self.install_fixture("""print('{"type":"final","reason":{"kind":"completed"},"text":"success"}')\n""")
         project = self.root / "project"

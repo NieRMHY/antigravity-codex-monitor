@@ -5,7 +5,7 @@ type CliStatus = {
   current: string; latest: string; minimum: string; below_minimum: boolean; has_update: boolean;
   supported: boolean; auto_enabled: boolean; separate: boolean;
   terminal: string; terminal_path: string; terminal_update: boolean; monitor_update: boolean;
-  standalone?: string; standalone_update?: boolean;
+  npm_update?: boolean; standalone?: string; standalone_update?: boolean;
   can_install: boolean; path_change: boolean; failed?: boolean; sync_failed?: boolean;
 };
 export type UpdateState = {
@@ -16,6 +16,8 @@ export type UpdateState = {
   release_highlights?: string[];
   localized_highlights?: Partial<Record<typeof language, string[]>>;
   reload_required?: boolean;
+  runtime_file?: string;
+  runtime_error?: 'manifest' | 'files' | 'recovering' | 'conflict';
   upgrade_notice?: Notice | null;
   major_update?: Notice | null;
   waiting_for_tasks?: boolean;
@@ -59,7 +61,8 @@ export function wireUpdates(call: Call) {
   let cliBusy = false;
   let cliMessage = '';
   const preferenceKey = 'ag_monitor_deferred_release';
-  const cliKey = 'ag_monitor_deferred_cli';
+  const cliKey = 'ag_monitor_skipped_cli_version';
+  const skip = document.getElementById('cli-skip') as HTMLButtonElement | null;
   try {
     deferredVersion = localStorage.getItem(preferenceKey) || '';
     deferredCli = localStorage.getItem(cliKey) || '';
@@ -68,7 +71,7 @@ export function wireUpdates(call: Call) {
   function cliOffer(): string {
     const cli = state.cli;
     if (!cli || (!cli.has_update && !cli.below_minimum)) return '';
-    return [cli.current, cli.terminal, cli.standalone || '', cli.latest || cli.minimum].join('/');
+    return cli.latest || cli.minimum;
   }
 
   function drawBadge(): void {
@@ -78,11 +81,12 @@ export function wireUpdates(call: Call) {
     document.getElementById('cli-footer')!.hidden = !version && !cli;
     document.getElementById('monitor-version')!.textContent = state.installed_version ? 'Monitor v' + state.installed_version : '';
     badge.disabled = checking || installing || cliBusy || !!waiting;
-    badge.dataset.tone = cli?.below_minimum ? 'old' : cli?.has_update ? 'new' : '';
+    const skipped = !!deferredCli && deferredCli === cliOffer();
+    badge.dataset.tone = cli?.below_minimum ? 'old' : !skipped && cli?.has_update ? 'new' : '';
     badge.title = tr("检查 Codex CLI 更新");
     document.getElementById('cli-version')!.textContent = 'Codex CLI ' + (version || tr("未检测到"));
     document.getElementById('cli-new')!.textContent = cliBusy ? tr("更新中…")
-      : cli?.terminal_update && !cli.monitor_update ? tr("终端有新版")
+      : skipped ? '' : cli?.terminal_update && !cli.monitor_update ? tr("终端有新版")
       : cli?.standalone_update && !cli.monitor_update ? tr("独立版有新版")
       : cli?.has_update ? tr("有新版") : cli?.below_minimum ? tr("需升级") : '';
   }
@@ -106,7 +110,7 @@ export function wireUpdates(call: Call) {
       details.push(tr("独立版 {0} 可更新到 {1}。", cli.standalone, cli.latest));
     }
     if (cli.separate && (cli.has_update || cli.auto_enabled)) details.push(tr("当前使用桌面端自带的 CLI。更新会升级独立版，Monitor 会优先使用较新的正式版。"));
-    if (!cli.supported && (cli.monitor_update || cli.below_minimum || !cli.current)) details.push(tr("请通过原安装方式更新 Codex CLI，并检查指定的路径。"));
+    if (!cli.supported && !cli.npm_update && (cli.monitor_update || cli.below_minimum || !cli.current)) details.push(tr("请通过原安装方式更新 Codex CLI，并检查指定的路径。"));
     if (cli.path_change) details.push(tr("点击同步会在用户 PATH 中将独立版移到桌面端 CLI 前面。"));
     if (!cli.terminal || (cli.terminal_update && (!cli.can_install || cli.failed))) {
       if (cli.terminal_path) details.push(tr("终端入口为 {0}。", cli.terminal_path));
@@ -117,7 +121,7 @@ export function wireUpdates(call: Call) {
     cliAuto!.checked = cli.auto_enabled;
     cliAuto!.disabled = cliBusy || checking;
     cliInstall!.hidden = !cli.can_install;
-    cliInstall!.textContent = cli.path_change
+    cliInstall!.textContent = cli.npm_update ? tr("通过 npm 更新") : cli.path_change
       ? cli.standalone_update === false ? tr("同步终端") : tr("更新并同步终端")
       : tr("更新 Codex CLI");
     cliInstall!.disabled = cliBusy || checking;
@@ -135,6 +139,10 @@ export function wireUpdates(call: Call) {
       document.getElementById('release-label')!.textContent = version ? tr("Monitor 有新版本")
         : cli?.has_update ? tr("Codex CLI 有新版") : tr("检查更新");
       document.getElementById('release-later')!.textContent = version || (cli && cliOffer()) ? tr("稍后再更新") : tr("关闭");
+      if (skip) {
+        skip.hidden = !cli || !cliOffer() || deferredCli === cliOffer();
+        skip.disabled = cliBusy;
+      }
       if (cli) drawCli(cli);
     }
     document.getElementById('release-current')!.textContent = version ? tr("当前 v") + state.installed_version
@@ -162,10 +170,8 @@ export function wireUpdates(call: Call) {
 
   function deferOffer(): void {
     if (channel === 'monitor') deferredVersion = state.available_version || '';
-    else deferredCli = cliOffer();
     try {
       if (channel === 'monitor') localStorage.setItem(preferenceKey, deferredVersion);
-      else localStorage.setItem(cliKey, deferredCli);
     } catch { /* Keep the choice for this panel. */ }
     offerPending = false;
     dialog.close();
@@ -201,7 +207,15 @@ export function wireUpdates(call: Call) {
     }
     const available = state.available_version;
     bar.hidden = !actionError && !state.reload_required && !waiting && !installing;
-    const reload = tr("已安装 v{0}。此面板仍连接升级前的服务。", state.installed_version);
+    const reload = state.runtime_error === 'conflict'
+      ? [state.runtime_file, tr("更新恢复遇到冲突，已暂停派单。请使用完整安装包强制重装，冲突文件会先备份。")].filter(Boolean).join(" · ")
+      : state.runtime_error === 'recovering'
+      ? tr("更新等待任务结束或文件解锁，期间可查看历史。")
+      : state.runtime_error === 'manifest'
+      ? tr("无法验证 plugin.json，已暂停新派单。请修复插件清单。")
+      : state.runtime_error === 'files'
+        ? tr("无法读取运行文件，已暂停新派单。请检查安装目录。")
+        : tr("已安装 v{0}。此面板仍连接升级前的服务。", state.installed_version);
     message.textContent = installing ? tr("正在下载、安装并验证新版…")
       : waiting ? tr("任务还在运行。完成后将更新到 v{0}，等待期间请保持面板打开。", waiting)
       : state.reload_required ? reload : actionError;
@@ -210,7 +224,7 @@ export function wireUpdates(call: Call) {
     button.textContent = waiting ? tr("取消等待") : tr("查看更新");
   }
 
-  async function manageCli(action: 'enable' | 'disable' | 'install' | 'sync' | 'auto'): Promise<void> {
+  async function manageCli(action: 'npm' | 'enable' | 'disable' | 'install' | 'sync' | 'auto'): Promise<void> {
     if (cliBusy || installing || !state.cli || (action !== 'auto' && (!dialog.open || channel !== 'cli'))) return;
     cliBusy = true;
     cliMessage = '';
@@ -222,7 +236,7 @@ export function wireUpdates(call: Call) {
         localCli = result.cli.current;
       }
       if (result.waiting_for_tasks) cliMessage = tr("任务运行中，请在结束后重试。");
-      else if (action === 'install' || action === 'auto' || action === 'sync') {
+      else if (action === 'install' || action === 'npm' || action === 'auto' || action === 'sync') {
         if (state.cli.sync_failed) cliMessage = tr("独立版已更新，终端同步失败。请检查用户 PATH。");
         else if (state.cli.failed) cliMessage = tr("升级未完成，请检查安装权限和路径后重试。");
         else if (!state.cli.terminal || state.cli.terminal_update) cliMessage = tr("独立版已更新，终端默认版本仍需确认。");
@@ -273,12 +287,15 @@ export function wireUpdates(call: Call) {
         if (target === 'cli') {
           state.installed_version = next.installed_version;
           state.reload_required = next.reload_required;
+          state.runtime_error = next.runtime_error;
+          state.runtime_file = next.runtime_file;
         }
         if (refreshOnly) {
           if (dialog.open && channel === 'cli' && next.cli) { offerPending = true; showOffer(); }
           return;
         }
         if (!manual && !refreshPending && !next.reload_required && next.cli?.auto_enabled
+            && (!deferredCli || deferredCli !== cliOffer())
             && (next.cli.standalone_update ?? (next.cli.can_install && !next.cli.path_change))) {
           await manageCli('auto');
         }
@@ -286,8 +303,7 @@ export function wireUpdates(call: Call) {
 
       const monitorOffer = target !== 'cli' && next.available_version && !next.check_error
         && (manual || next.available_version !== deferredVersion);
-      const key = target !== 'monitor' && cliOffer();
-      const cliPrompt = target !== 'monitor' && state.cli && (manual || (key && key !== deferredCli));
+      const cliPrompt = manual && target === 'cli' && state.cli;
       // Show one update at a time. A pending CLI update remains on the badge.
       offerPending = !next.reload_required && !!(monitorOffer || cliPrompt);
       if (offerPending) {
@@ -330,9 +346,23 @@ export function wireUpdates(call: Call) {
       }
     } catch (err) {
       waiting = '';
-      actionError = err instanceof Error ? err.message : tr("更新失败，请稍后重试。");
-      // Refresh a superseded offer without approving a different version.
-      try { state = {...await call('check', {target:'monitor'}), cli: state.cli}; } catch { /* Keep the last known version for retry. */ }
+      const reason = err instanceof Error ? err.message : String(err);
+      const disconnected = /\bEOF\b|connection closed|disconnected|failed to call MCP tool|MCP.*(?:断开|关闭)/i.test(reason);
+      actionError = disconnected ? tr("更新时连接中断。请重载 Monitor 插件并重新打开面板，检查版本。")
+        : reason || tr("更新失败，请稍后重试。");
+      // Only read status after a dropped response. Never replay the install.
+      for (const delay of disconnected ? [0, 900, 2200] : [0]) {
+        if (delay) await new Promise(resolve => window.setTimeout(resolve, delay));
+        try {
+          const current = await call('check', {target:'monitor'});
+          state = {...current, cli: state.cli};
+          if (current.installed_version === version) {
+            actionError = '';
+            if (!current.reload_required) showCheckToast(tr("已经是最新版 v") + version);
+            break;
+          }
+        } catch { /* Wait for the host to reconnect. */ }
+      }
     } finally {
       installing = false;
       draw();
@@ -350,8 +380,15 @@ export function wireUpdates(call: Call) {
     }
   };
   document.getElementById('release-later')!.onclick = deferOffer;
+  if (skip) skip.onclick = () => {
+    if (channel !== 'cli' || !dialog.open || !cliOffer() || cliBusy) return;
+    deferredCli = cliOffer();
+    try { localStorage.setItem(cliKey, deferredCli); } catch { /* Session only. */ }
+    deferOffer();
+    drawBadge();
+  };
   if (badge) badge.onclick = () => void check('cli', true);
-  if (cliInstall) cliInstall.onclick = () => void manageCli(state.cli?.path_change ? 'sync' : 'install');
+  if (cliInstall) cliInstall.onclick = () => void manageCli(state.cli?.npm_update ? 'npm' : state.cli?.path_change ? 'sync' : 'install');
   if (cliAuto) cliAuto.onchange = () => void manageCli(cliAuto.checked ? 'enable' : 'disable');
   dialog.oncancel = event => { event.preventDefault(); deferOffer(); };
   installButton.onclick = () => {
@@ -384,7 +421,23 @@ export function wireUpdates(call: Call) {
     if (!document.hidden && Date.now() - lastCheck >= SIX_HOURS) void check();
   });
   window.addEventListener('pagehide', cancelWaiting);
-  return {cancelWaiting, localVersion(version?: string) {
+  return {cancelWaiting, showHint: showCheckToast,
+    runtime(next: Pick<UpdateState, 'installed_version' | 'reload_required' | 'runtime_error' | 'runtime_file'>) {
+      if (installing || (!next.installed_version && !next.runtime_error)) return;
+      const changed = !!next.reload_required !== !!state.reload_required || next.runtime_error !== state.runtime_error || next.runtime_file !== state.runtime_file;
+      if (!changed && next.installed_version === state.installed_version) return;
+      if (changed) revision++;
+      state.installed_version = next.installed_version;
+      state.reload_required = next.reload_required;
+      state.runtime_error = next.runtime_error;
+      state.runtime_file = next.runtime_file;
+      if (next.reload_required) {
+        cancelWaiting();
+        offerPending = false;
+        if (dialog.open && channel === 'monitor') dialog.close();
+      }
+      draw();
+    }, localVersion(version?: string) {
     if (!version || cliBusy || localCli === version) return;
     localCli = version;
     if (state.cli && state.cli.current !== version) refreshPending = true;

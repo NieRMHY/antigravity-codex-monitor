@@ -110,7 +110,7 @@ class Issue42ControlsTests(unittest.TestCase):
         def launch(args, **kwargs):
             if str(PLUGIN / "dispatch_worker.py") in args:
                 self.launches.append(args[2])
-                return SimpleNamespace(pid=os.getpid())
+                return SimpleNamespace(pid=os.getpid(), wait=lambda: 0)
             return real_popen(args, **kwargs)
 
         popen_patch = patch.object(subprocess, "Popen", launch)

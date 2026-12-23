@@ -12,7 +12,12 @@ import sys
 import time
 import uuid
 
+if __name__ == "__main__":
+    import runpy
+    runpy.run_path(str(Path(__file__).resolve().with_name("monitor_source.py")))["use_source"]()
+
 ROOT = Path(__file__).resolve().parent
+PROJECT_PROTOCOL = 7
 FLAGS = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 
@@ -35,16 +40,15 @@ def connect(descriptor):
 def descriptor():
     import dsh_groups
 
-    path = dsh_groups.home() / "antigravity-monitor/bridge.json"
-    try:
-        if path.is_symlink() or (os.name != "nt" and path.stat().st_mode & 0o077):
-            return None
-        desc = json.loads(path.read_bytes())
-        if desc.get("version") == 1 and time.time() - path.stat().st_mtime < 15:
-            return desc
-    except (OSError, AttributeError, ValueError):
-        pass
-    return None
+    return dsh_groups.bridge_descriptor(dsh_groups.home())
+
+
+def needs_restart(host):
+    import dsh_groups
+
+    revision = dsh_groups.installed_revision(ROOT)
+    return host.get("projectProtocol") != PROJECT_PROTOCOL or bool(
+        revision and host.get("bridgeRevision") != revision)
 
 
 def models():
@@ -134,12 +138,87 @@ def sdk_args(env, cwd):
     return args
 
 
+def _checkout_switch(job, trace, cwd, saved):
+    """Authorize only the worker's planned first write into its linked checkout."""
+    import dispatch_workspace as ws
+    import routing
+
+    if (job.get("mode") != "write" or not job.get("resume") or
+            trace.get("workspace_kind") != "worktree" or not job.get("workspace_checkout")):
+        return None
+    old = trace.get("source_workdir")
+    if not old and saved.get("dir") and Path(saved["dir"]) != cwd:
+        # An older bridge could reject the switch before opening the session.
+        # Its failed turn already names the new checkout as its working directory.
+        with routing.connection() as db:
+            previous = db.execute("""SELECT json_extract(trace,'$.source_workdir') FROM jobs
+                WHERE conversation=? AND executor='dsh' AND resume=? AND id<>?
+                AND workspace_checkout=? AND status='failed' AND mode='write'
+                AND json_extract(trace,'$.dsh_delivery')='prepared'
+                AND json_extract(trace,'$.workdir')=?
+                ORDER BY started DESC,rowid DESC LIMIT 1""",
+                (job["conversation"], job["resume"], job["id"], job["workspace_checkout"], str(cwd))
+            ).fetchone() if db is not None else None
+        if previous and previous[0] and Path(previous[0]) == Path(saved["dir"]):
+            old = previous[0]
+    if not old:
+        return None
+    source = Path(old)
+    repo = Path(job.get("workspace_source") or "")
+    target = Path(job["workspace_checkout"])
+    if (not source.is_absolute() or not repo.is_absolute() or not target.is_absolute()
+            or not source.is_relative_to(repo) or repo.is_relative_to(ws.scratch_root() / "worktrees")
+            or target != ws.checkout_path(ws.scratch_root(), job["conversation"], repo)
+            or cwd != target / source.relative_to(repo)
+            or source.resolve(strict=True) != source or target.resolve(strict=True) != target
+            or ws.git_root(source) != repo or ws.git_root(cwd) != target):
+        raise ValueError("Cannot verify the original DSH directory and planned worktree.")
+
+    def common(path):
+        value = ws.git(path, "rev-parse", "--git-common-dir").stdout.rstrip(b"\r\n")
+        return (path / os.fsdecode(value)).resolve(strict=True)
+
+    gitfile = target / ".git"
+    listing = ws.git(repo, "worktree", "list", "--porcelain", "-z").stdout.split(b"\0")
+    if (not gitfile.is_file() or gitfile.is_symlink() or common(repo) != common(target)
+            or not any(ws.physical_path(os.fsdecode(line[9:])) == target
+                       for line in listing if line.startswith(b"worktree "))):
+        raise ValueError("DSH checkout does not belong to the original repository.")
+    return dict(source=str(source), repo=str(repo), target=str(target),
+                git=gitfile.read_text(encoding="utf-8").strip())
+
+
 def prepare(job, trace, private, env, *, action="run"):
     import dsh_options
     import routing
+    import dispatch_workspace as ws
 
     host = descriptor()
-    opts = job.get("dsh_options") or {}
+    opts = job.get("dsh_options") if job.get("dsh_options") is not None else {}
+    cwd = Path(job["cwd"]).resolve(strict=True)
+    source = job.get("workspace_source")
+    projects = dsh_options.source_projects(job["conversation"], cwd, source)
+    project = projects[0] if len(projects) == 1 else None
+    if not job.get("resume"):
+        with routing.connection() as db:
+            if project:
+                choice = dsh_options.project_choice(db, project)
+                opts.update(choice)
+                opts["project_bound"] = bool(choice)
+            elif ws.scratch_session(cwd, ws.scratch_root()):
+                # A multi-root chat may have opted all of its folders into
+                # the same workspace. Never pick a repository arbitrarily.
+                choices = [dsh_options.project_choice(db, p) for p in projects]
+                destinations = {Path(w["path"]).resolve(): w["id"] for w in dsh_options.groups()} if projects else {}
+                targets = {c.get("target") or (destinations.get(p) if c.get("group") == "project" else None)
+                           for c, p in zip(choices, projects)}
+                if len(targets) == 1 and None not in targets:
+                    opts.update(group="existing", target=targets.pop(), name="", project_bound=True,
+                                skip_local=any(c.get("skip_local") for c in choices))
+                else:
+                    opts.update(group="project", target="", name="", scratch=True)
+        if opts.get("group") in ("original", "named"):
+            opts.update(group="project", target="", name="")
     if host:
         try:
             probe, _, _ = connect(host)
@@ -147,23 +226,76 @@ def prepare(job, trace, private, env, *, action="run"):
         except ConnectionRefusedError:
             # No request body was sent. A stale descriptor can survive a host crash.
             host = None
+    saved = {}
+    origin = opts.get("native_origin") if job.get("resume") else None
+    if job.get("resume") and re.fullmatch(r"session-[a-zA-Z0-9_-]{1,128}", job["resume"]):
+        # A completed move is authoritative even if the host disconnected
+        # before the ledger could be refreshed, or this is a frozen retry.
+        import dsh_groups
+        root = dsh_groups.home() / "antigravity-monitor"
+        name = job["resume"] + ".json"
+        if (root / "moving" / name).exists():
+            import dsh_project
+            dsh_project.recover_pending(job["resume"])
+            if (root / "moving" / name).exists():
+                raise ValueError("DSH migration incomplete. Reopen DSH to recover before continuing.")
+        try:
+            saved = json.loads((root / "bindings" / name).read_bytes())
+        except FileNotFoundError:
+            saved = {}
+        # Older in-place sessions may only have a queued desktop registration.
+        for folder in ("bindings", "origins", "pending"):
+            try:
+                marker = saved if folder == "bindings" else json.loads((root / folder / name).read_bytes())
+            except FileNotFoundError:
+                continue
+            if isinstance(marker.get("skipLocal"), bool):
+                opts["skip_local"] = marker["skipLocal"]
+                break
+        else:
+            with routing.connection() as db:
+                choices = [dsh_options.project_choice(db, p) for p in projects]
+            opts["skip_local"] = any(c.get("skip_local") for c in choices) or not any(choices)
+        if saved.get("nativeOrigin"):
+            origin = saved["nativeOrigin"]
+            if saved.get("workspaceId"):
+                opts.update(group="existing", target=saved["workspaceId"])
     if not host and not available():
         if (
-            opts.get("agent")
-            or opts.get("permission")
+            saved
+            or opts.get("agent")
+            # Headless already receives this exact sandbox via --permission-mode.
+            or (opts.get("permission") and not (
+                opts["permission"] in ("read-only", "workspace-write")
+                and opts["permission"] == routing.dispatch_sandbox(job["mode"])))
+            or opts.get("imported")
+            or opts.get("group") == "existing"
             or action == "compact"
             or trace.get("source_workdir")
             and job.get("resume")
         ):
             raise ValueError("DSH SDK-Preset unavailable. Check the DSH path and version.")
         return None
-    cwd = Path(job["cwd"]).resolve(strict=True)
-    source = job.get("workspace_source")
-    origin = opts.get("native_origin") if job.get("resume") else None
+    if not origin and not job.get("resume") and opts.get("group") == "existing":
+        selected = next((item for item in dsh_options.groups() if item["id"] == opts.get("target")), None)
+        if not selected or not Path(selected["path"]).is_absolute():
+            raise ValueError("DSH workspace is no longer available")
+        origin = selected["path"]
     if not origin and (opts.get("group") == "project" or trace.get("source_workdir")):
-        origin = dsh_options.source_project(job["conversation"], cwd, source)
+        origin = project
+    if not origin and not project and not job.get("resume") and ws.scratch_session(cwd, ws.scratch_root()):
+        origin = ws.scratch_root() / "Scratch"
+        origin.mkdir(parents=True, exist_ok=True)
+        opts.update(group="project", scratch=True)
+    # On resume the DSH host reports the current header. A previous workspace
+    # may have moved or disappeared, while the checkout still exists.
+    if job.get("resume") and origin and not Path(origin).is_dir():
+        origin = cwd
     origin = Path(origin or cwd).resolve(strict=True)
-    if origin != cwd and not (source or trace.get("source_workdir") or cwd.is_relative_to(origin)):
+    if not origin.is_dir():
+        raise ValueError("Missing DSH project directory")
+    if origin != cwd and not (source or trace.get("source_workdir") or cwd.is_relative_to(origin)
+            or opts.get("native_origin") or opts.get("group") in ("existing", "project")):
         raise ValueError("Cannot verify the DSH worktree source")
     request = trace.setdefault("dsh_request", "monitor-" + uuid.uuid4().hex)
     body = dict(
@@ -173,6 +305,11 @@ def prepare(job, trace, private, env, *, action="run"):
         cwd=str(cwd),
         origin=str(origin),
         worktree=origin != cwd,
+        shared=origin != cwd and opts.get("group") in ("existing", "project") and not opts.get("scratch")
+               and not opts.get("imported") and not opts.get("native_imported"),
+        monitorResume=bool(job.get("resume") and not (opts.get("imported") or opts.get("native_imported"))),
+        scratch=bool(opts.get("scratch") or origin == ws.scratch_root() / "Scratch"),
+        localFiles=not opts.get("skip_local", False),
         agent=opts.get("agent", ""),
         permission=opts.get("permission", ""),
         sandbox=routing.dispatch_sandbox(job["mode"]).replace("full-access", "danger-full-access"),
@@ -184,20 +321,44 @@ def prepare(job, trace, private, env, *, action="run"):
         prompt=job["prompt"],
         noSubagents=job.get("dsh_allow_subagents") == 0,
     )
+    if job.get("notify_turn") and action=="run":
+        if body.get("session") and body["session"] != job.get("resume"):
+            raise ValueError("DSH alert session changed")
+        if host and host.get("monitorAlerts")!=1:
+            raise ValueError("Reload the DSH bridge before using notifications.")
+        if opts.get("mode")=="goal":
+            raise ValueError("Turn alerts require a normal DSH turn.")
+        body["notifyTurn"]=True
+    switch = _checkout_switch(job, trace, cwd, saved) if action == "run" else None
+    if host and needs_restart(host):
+        raise ValueError("Restart DSH to load the updated workspace bridge.")
+    if switch:
+        body["checkoutSwitch"] = switch
     if opts.get("mode") == "goal" and action == "run":
         body["goal"] = dict(rounds=opts["rounds"], dir=str(private), resume_goal=opts.get("resume_goal"))
+    if action=="run" and not body.get("goal"):
+        import dsh_automation
+        host=dsh_automation.prepare(job,body,host)
     if host:
         body["host"] = host
         args = [sys._base_executable, "-I", __file__]
     else:
         args = sdk_args(env, cwd)
-    trace.update(transport_kind="dsh_desktop" if host else "dsh_sdk_preset", dsh_delivery="prepared")
+    trace.update(transport_kind="dsh_desktop" if host and host.get('role')!='sdk' else "dsh_sdk_preset", dsh_delivery="prepared")
     return args, json.dumps(body, ensure_ascii=False).encode()
 
 
 def project(trace, row, now):
     if row.get("sessionId") and row["sessionId"] != trace.get("session_id"):
         return False
+    if row.get("type") == "checkout_unchanged":
+        source = trace.get("source_workdir")
+        if (not source or source != row.get("cwd") or trace.get("dsh_delivery") != "prepared"
+                or not trace.get("dsh_request") or row.get("request") != trace["dsh_request"]):
+            return False
+        trace["workdir"] = trace.pop("source_workdir")
+        trace["workspace_kind"] = "in-place"
+        return True
     if row.get("type") == "accepted" and row.get("request") == trace.get("dsh_request"):
         trace.update(
             dsh_delivery="accepted", prompt_received=True, _ack_forwarded=True, dsh_user_seq=row.get("seq")
@@ -248,6 +409,45 @@ def _catalog(path, home, bucket):
         return {}
 
 
+def query(action, **params):
+    """Issue one local control request, never a prompt. Mutations require the desktop registry."""
+    import routing
+
+    body = dict(action=action, **params)
+    host = descriptor()
+    if action == "workspace" and ((host and needs_restart(host)) or (
+            not host and params.get("operation") in ("transfer", "settle"))):
+        raise ValueError("Restart DSH to load the updated workspace bridge.")
+    if host:
+        try:
+            rows = list(desktop_rows(dict(body, host=host), timeout=30))
+        except (OSError, ValueError):
+            if action == "workspace":
+                raise
+            host = None  # Only reads can fall back after a desktop disconnect.
+    if not host:
+        if action == "workspace":
+            raise ValueError("Open DSH Desktop and load the Monitor integration first.")
+        if not available():
+            raise ValueError("DSH SDK-Preset unavailable. Check the DSH path and version.")
+        env = routing.codex_environment()
+        try:
+            child = subprocess.run(sdk_args(env, ROOT), input=json.dumps(body).encode(),
+                                   cwd=ROOT, capture_output=True, env=env, timeout=30, creationflags=FLAGS)
+        except subprocess.TimeoutExpired as exc:
+            raise ValueError("DSH session query timed out") from exc
+        rows = [json.loads(line) for line in child.stdout.splitlines() if line.startswith(b"{")]
+    result = None
+    for row in rows:
+        if row.get("type") == "error":
+            raise ValueError(str(row.get("message", "DSH request failed"))[:500])
+        if row.get("type") == "result":
+            result = row["data"]
+    if not isinstance(result, dict):
+        raise ValueError("DSH did not return the requested data. Reload the DSH desktop integration.")
+    return result
+
+
 def catalog():
     import dsh_groups
     import routing
@@ -260,7 +460,7 @@ def catalog():
 
 if __name__ == "__main__":
     try:
-        for row in desktop_rows(json.load(sys.stdin)):
+        for row in desktop_rows(json.load(sys.stdin.buffer)):
             if row.get("type") == "closed":
                 sys.exit(0 if row.get("ok") else 1)
             print(json.dumps(row), flush=True)

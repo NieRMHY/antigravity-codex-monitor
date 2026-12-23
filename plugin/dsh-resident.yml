@@ -1,0 +1,20 @@
+# Persistent native SDK scheduler. Never use the default desktop schedule domain.
+- id: sdk-app-startup
+  disabled: true
+- id: sdk-jsonrpc-server
+  disabled: true
+- id: storage-domain
+  config:
+    backend: json
+    routes:
+      schedule: monitor-sdk
+- id: schedule
+  disabled: false
+  inject: [agents, sessions, storageDomain, sessionPersistence, storage.backend.monitor-sdk, monitorScheduleRoute]
+- insert:
+    - id: monitor-storage
+      name: ./scripts/dsh-storage.mjs
+      inject: [storage, storage.backend.json]
+    - id: monitor-resident
+      name: ./scripts/dsh-resident.mjs
+      inject: [schedule, loader, sessionProjections, sessionQuery, sandboxPolicy, agents, sessions, agentDefaultModel, agentPresets, permissionPresets, workingDirectory, llm, storage.backend.monitor-sdk]

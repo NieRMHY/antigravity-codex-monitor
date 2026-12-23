@@ -7,12 +7,15 @@ import os
 from pathlib import Path
 import re
 import tempfile
+import time
 
 if __package__:
+    from ._yaml import Document, YAMLError
     from .monitor_language import localize
     from .codex_paths import dsh_home
     from .dispatch_log import retry_sharing
 else:
+    from _yaml import Document, YAMLError
     from monitor_language import localize
     from codex_paths import dsh_home
     from dispatch_log import retry_sharing
@@ -22,13 +25,26 @@ def home():
     return dsh_home(resolve=False)
 
 
-def atomic_write(path, content):
+_UNSET = object()
+
+
+def atomic_write(path, content, *, expected=_UNSET):
     fd, name = tempfile.mkstemp(dir=path.parent)
     tmp = Path(name)
     try:
         with os.fdopen(fd, "wb") as stream:
             stream.write(content)
-        retry_sharing(os.replace, tmp, path)
+        def replace():
+            # A sharing violation can last longer than a user edit.
+            if expected is not _UNSET:
+                try:
+                    current = path.read_bytes()
+                except FileNotFoundError:
+                    current = None
+                if path.is_symlink() or current != expected:
+                    raise ValueError(f"File changed during write: {path}")
+            os.replace(tmp, path)
+        retry_sharing(replace)
     finally:
         tmp.unlink(missing_ok=True)
 
@@ -63,10 +79,72 @@ def request_title(workspace_id, previous, title):
 GROUP_START = "# BEGIN antigravity-codex-monitor workspace groups"
 GROUP_END = "# END antigravity-codex-monitor workspace groups"
 PLUGIN_ENTRY_ID = "antigravity-monitor-workspaces"
-if __package__:
-    from ._yaml import Document, YAMLError
-else:
-    from _yaml import Document, YAMLError
+REVISION = re.compile(r"[a-f0-9]{20}")
+DESKTOP_DIR = "desktop-bridge"
+
+
+def _bridge_files(staged):
+    scripts = staged / "scripts"
+    files = sorted([*scripts.glob("dsh-*.mjs"), *(scripts / "monitor-view").glob("*")])
+    digest = hashlib.sha256()
+    content = {}
+    for path in files:
+        if not path.is_file() or path.suffix not in (".js", ".mjs", ".json"):
+            continue
+        rel = path.relative_to(scripts)
+        data = path.read_bytes()
+        digest.update(rel.as_posix().encode() + b"\0" + hashlib.sha256(data).digest())
+        content[rel] = data
+    if Path("monitor-view/host.mjs") not in content or Path("dsh-session.mjs") not in content:
+        raise ValueError("Missing Monitor desktop bridge")
+    return digest.hexdigest()[:20], content
+
+
+def stage_desktop_bridge(staged):
+    """Give Cordis a fresh entry ID and Node a fresh URL for every local import."""
+    revision, content = _bridge_files(staged)
+    bundle = staged / DESKTOP_DIR
+    for rel, data in content.items():
+        path = bundle / revision / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
+    (bundle / "revision").write_text(revision, encoding="ascii")
+    return revision
+
+
+def installed_revision(plugin):
+    try:
+        value = (plugin / DESKTOP_DIR / "revision").read_text(encoding="ascii")
+    except FileNotFoundError:
+        return ""
+    if not REVISION.fullmatch(value):
+        raise ValueError("Invalid Monitor desktop bridge revision")
+    return value
+
+
+def bridge_descriptor(data_home):
+    path = data_home / "antigravity-monitor/bridge.json"
+    try:
+        if path.is_symlink() or (os.name != "nt" and path.stat().st_mode & 0o077):
+            return None
+        desc = json.loads(path.read_bytes())
+        if desc.get("version") == 1 and time.time() - path.stat().st_mtime < 15:
+            return desc
+    except (OSError, AttributeError, ValueError):
+        pass
+    return None
+
+
+def wait_for_revision(data_home, revision, timeout=10):
+    # The desktop watches its profile patch with a write-stability delay.
+    deadline = time.monotonic() + timeout
+    while True:
+        host = bridge_descriptor(data_home)
+        if host and host.get("bridgeRevision") == revision:
+            return True
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(.15)
 
 
 def _parse(text):
@@ -96,7 +174,10 @@ def _entries(root):
         if children and children.id == "sequence":
             for item in children.value:
                 fields = _mapping(item)
-                if fields.get("id") and fields["id"].value == PLUGIN_ENTRY_ID:
+                key = fields.get("id")
+                if key and key.id == "scalar" and (key.value == PLUGIN_ENTRY_ID or (
+                        key.value.startswith(PLUGIN_ENTRY_ID + "-") and
+                        REVISION.fullmatch(key.value[len(PLUGIN_ENTRY_ID) + 1:]))):
                     yield row, children, item, getattr(fields.get("name"), "value", "")
 
 
@@ -195,11 +276,15 @@ def _clean(text):
     return marker.sub(lambda m: m[0] if any(a <= m.start() < b for a, b in spans) else "", text)
 
 
-def insert_desktop_group(text, plugin, newline):
+def insert_desktop_group(text, plugin, newline, revision=""):
     # Locate only the root collection. Keep the user's YAML entries, comments,
     # quoting and encoding intact, even when upgrading an older installation
     # whose Python environment has no YAML parser.
-    path = (plugin / "scripts/monitor-view/host.mjs").resolve().as_posix()
+    if revision and not REVISION.fullmatch(revision):
+        raise ValueError("Invalid Monitor desktop bridge revision")
+    name = PLUGIN_ENTRY_ID + ("-" + revision if revision else "")
+    base = plugin / DESKTOP_DIR / revision if revision else plugin / "scripts"
+    path = (base / "monitor-view/host.mjs").resolve().as_posix()
     offset = 0
     for line in text.splitlines(keepends=True):
         content = line.lstrip(" \t")
@@ -217,7 +302,7 @@ def insert_desktop_group(text, plugin, newline):
             entry = {
                 "insert": [
                     {
-                        "id": PLUGIN_ENTRY_ID,
+                        "id": name,
                         "name": path,
                         "inject": ["workspaceRegistry", "sessionController"],
                     }
@@ -239,7 +324,7 @@ def insert_desktop_group(text, plugin, newline):
             item = (
                 GROUP_START,
                 indent + "- insert:",
-                indent + f"    - id: {PLUGIN_ENTRY_ID}",
+                indent + f"    - id: {name}",
                 indent + "      name: " + json.dumps(path, ensure_ascii=False),
                 indent + "      inject: [workspaceRegistry, sessionController]",
                 GROUP_END,
@@ -254,7 +339,7 @@ def insert_desktop_group(text, plugin, newline):
     prefix = text[:offset]
     if prefix and not prefix.endswith("\n"):
         prefix += newline
-    return insert_desktop_group(prefix + "[]" + newline + text[offset:], plugin, newline)
+    return insert_desktop_group(prefix + "[]" + newline + text[offset:], plugin, newline, revision)
 
 
 def _peer_content(text):
@@ -274,11 +359,54 @@ def _peer_content(text):
     return tuple(snapshot(item, set()) for item in root.value) if root else ()
 
 
-def desktop_change(plugin, enable=True, *, data_home=None):
+def has_registration(raw):
+    if not raw:
+        return False
+    encoding = "utf-16" if raw.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)) else "utf-8-sig"
+    return next(_entries(_parse(raw.decode(encoding))), None) is not None
+
+
+def interrupted_registration(plugin, data_home):
+    """Recover older releases that could publish plugin.json before registering DSH.
+
+    Only replace an exact, installer-generated entry for this installation.
+    An absent, customized, disabled or foreign entry is not an invitation to
+    install anything. Never point DSH at a partial or modified generation.
+    """
+    patch = data_home / "profiles/desktop/cordis.patch.yml"
+    revision = installed_revision(plugin)
+    if not revision or not patch.is_file() or patch.is_symlink():
+        return None
+    raw = patch.read_bytes()
+    encoding = "utf-16" if raw.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)) else "utf-8-sig"
+    entries = list(_entries(_parse(raw.decode(encoding))))
+    if len(entries) != 1:
+        return None
+    fields = _mapping(entries[0][2])
+    old = fields["id"].value.removeprefix(PLUGIN_ENTRY_ID).removeprefix("-")
+    if old == revision:
+        return None
+    previous = desktop_change(plugin, data_home=data_home, revision=old)
+    if not previous or previous[1] != raw or previous[2] != raw:
+        return None
+    expected, files = _bridge_files(plugin)
+    if revision != expected:
+        return None
+    for rel, data in files.items():
+        path = plugin / DESKTOP_DIR / revision / rel
+        if path.resolve() != path or not path.is_file() or path.read_bytes() != data:
+            return None
+    change = desktop_change(plugin, data_home=data_home, revision=revision)
+    return change if change and change[1] == raw else None
+
+
+def desktop_change(plugin, enable=True, *, data_home=None, revision=None):
     profile = (data_home if data_home is not None else home()) / "profiles" / "desktop"
     if not profile.is_dir():
         return False
     patch = profile / "cordis.patch.yml"
+    if patch.is_symlink():
+        raise ValueError("Refusing to replace a linked desktop profile")
     original = patch.read_bytes() if patch.exists() else None
     raw = original or b""
     bom, encoding = next(
@@ -298,10 +426,38 @@ def desktop_change(plugin, enable=True, *, data_home=None):
     except UnicodeError as exc:
         raise ValueError(localize("请将 DSH 配置保存为 UTF-8 或带 BOM 的 UTF-16：{0}", patch)) from exc
     newline = "\r\n" if "\r\n" in text else "\n"
+    # Versioned registrations have an exact generator-owned path. Unversioned
+    # legacy patches may have been reformatted by DSH (including flow YAML).
+    for row, _, item, name in _entries(_parse(text)):
+        fields = _mapping(item)
+        generation = fields["id"].value.removeprefix(PLUGIN_ENTRY_ID).removeprefix("-")
+        inject = fields.get("inject")
+        if inject is not None and (inject.id != "sequence" or
+                [node.value for node in inject.value] != ["workspaceRegistry", "sessionController"]):
+            return False
+        if generation:
+            expected = plugin / DESKTOP_DIR / generation / "monitor-view/host.mjs"
+            if not inject or not isinstance(name, str) or Path(name) != expected:
+                return False
+        elif inject and isinstance(name, str) and name.replace("\\", "/").endswith("/monitor-view/host.mjs"):
+            # An unversioned registration can point at the source installation
+            # performing an explicit relocation. Do not adopt another directory.
+            trusted = {plugin, Path(__file__).resolve().parent}
+            if Path(name) not in {p / "scripts/monitor-view/host.mjs" for p in trusted}:
+                return False
+    if enable:
+        # Additional settings (including disabled, config and conditions)
+        # belong to the user. Do not normalize them into an enabled entry.
+        for row, _, item, _ in _entries(_parse(text)):
+            fields = _mapping(item)
+            if set(fields) - {"id", "name", "inject"} or set(_mapping(row)) - {"insert"}:
+                return False
     clean = _clean(text)
     if not enable and clean == text:
         return patch, original, raw
-    result = insert_desktop_group(clean, plugin, newline) if enable else clean
+    if enable and revision is None:
+        revision = installed_revision(plugin)
+    result = insert_desktop_group(clean, plugin, newline, revision) if enable else clean
     if not enable and not any(s.strip() and not s.lstrip().startswith("#") for s in result.splitlines()):
         result = result.rstrip() + newline + "[]" + newline
     if len(list(_entries(_parse(result)))) != int(enable):
@@ -326,7 +482,7 @@ def publish_desktop(change):
                 atomic_write(backup, original)
             if backup.read_bytes() != original or patch.read_bytes() != original:
                 raise RuntimeError("cordis.patch.yml: backup or source changed")
-        atomic_write(patch, result)
+        atomic_write(patch, result, expected=original)
     return True
 
 

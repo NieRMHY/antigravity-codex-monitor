@@ -1,6 +1,7 @@
 from contextlib import closing
 import json
 import os
+import shutil
 from pathlib import Path
 import sqlite3
 import subprocess
@@ -25,6 +26,7 @@ class EventFollowupTests(unittest.TestCase):
         env = patch.dict(os.environ, HOME=temp.name, USERPROFILE=temp.name, CODEX_HOME=temp.name, DSH_HOME=temp.name)
         env.start()
         self.addCleanup(env.stop)
+        os.environ.pop("ANTIGRAVITY_AGENTAPI_EXE", None)
         self.owner = "case-a"
         self.brain = self.root / ".gemini/antigravity/brain"
         (self.brain / self.owner).mkdir(parents=True)
@@ -100,6 +102,120 @@ print(json.dumps({'response':payload}))
 
     def journal_entries(self):
         return [json.loads(p.read_bytes())["payload"]["sendMessage"] for p in self.journal.glob("*.json")]
+
+    def test_agentapi_host_override_and_explicit_commands(self):
+        with patch.object(shutil, "which", return_value=None):
+            self.assertIsNone(events.agentapi_command())
+            with patch.dict(os.environ, ANTIGRAVITY_AGENTAPI_EXE=sys.executable):
+                self.assertEqual(events.agentapi_command(), [sys.executable, "agentapi"])
+                self.assertEqual(events.agentapi_command(str(self.agentapi)), [sys.executable, "agentapi"])
+                self.assertEqual(events.agentapi_command(("custom", "arg")), ["custom", "arg"])
+            with patch.dict(os.environ, ANTIGRAVITY_AGENTAPI_EXE=str(self.root/"missing.exe")):
+                self.assertEqual(events.agentapi_command(str(self.agentapi)), [str(self.agentapi)])
+
+    @unittest.skipUnless(os.name == "nt", "Windows batch forwarding")
+    def test_utf8_agentapi_shim_and_custom_wrapper(self):
+        exe = self.root / "中文 用户" / "language_server.exe"
+        exe.parent.mkdir()
+        exe.touch()
+        for suffix, encoding in [(".BAT", "utf-8"), (".cmd", "utf-8-sig")]:
+            shim = self.root / ("agentapi" + suffix)
+            shim.write_text(f'@echo off\n"{exe}" agentapi %*\n', encoding=encoding)
+            with patch.object(shutil, "which", return_value=str(shim)):
+                self.assertEqual(events.agentapi_command(), [str(exe), "agentapi"])
+            shim.write_text(f'@echo off\nset CUSTOM=1\n"{exe}" agentapi %*\n', encoding=encoding)
+            self.assertEqual(events.agentapi_command(shim), [str(shim)])
+
+    def test_agentapi_diagnostic_redacts_credentials(self):
+        response = subprocess.CompletedProcess([], 1, b"", b"Authorization: Bearer sensitive")
+        self.assertEqual(events.agentapi_diagnostic(response), "agentapi exited 1: [redacted]")
+
+    def test_failed_agentapi_keeps_outbox_and_reports_bounded_stderr(self):
+        with routing.connection(True) as db:
+            db.execute("INSERT INTO event_listeners VALUES ('*',1,?)", (os.getpid(),))
+            db.execute("UPDATE jobs SET status='completed' WHERE id='first'")
+        events.register(self.owner, "first")
+        with routing.connection(True) as db:
+            events.stage(db, self.owner, self.brain / self.owner)
+        failure = subprocess.CompletedProcess([], 1, b"", ("路径错误\n" + "x"*1000).encode())
+        with patch.object(events.subprocess, "run", return_value=failure) as call:
+            with self.assertRaisesRegex(RuntimeError, "agentapi exited 1: 路径错误") as error:
+                events.deliver_one(self.owner, ["native", "agentapi"], self.journal)
+            self.assertEqual(call.call_args.args[0][:4], ["native", "agentapi", "send-message", self.owner])
+            self.assertLess(len(str(error.exception)), 510)
+            self.assertNotIn("\n", str(error.exception))
+        with routing.connection() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM event_outbox").fetchone()[0], 1)
+
+    def test_duplicate_sidecar_exits_cleanly_without_replacing_listener(self):
+        owner = self.launch()
+        other = subprocess.run([sys.executable, str(self.plugin / "event_followup.py")],
+                               env=self.env, capture_output=True, timeout=10)
+        self.assertEqual(other.returncode, 0, other.stderr)
+        self.assertIsNone(owner.poll())
+        with routing.connection() as db:
+            rows = db.execute("SELECT pid FROM event_listeners WHERE owner='*'").fetchall()
+            self.assertEqual([row[0] for row in rows], [owner.pid])
+
+    def test_sidecar_loads_updated_dependency_in_place_once_and_preserves_queued_event(self):
+        import updates
+        import py_compile
+        target = self.root / 'plugin'
+        shutil.copytree(self.plugin, target, ignore=shutil.ignore_patterns('__pycache__'))
+        self.plugin = target
+        self.env['PYTHONPATH'] = str(target)
+        self.set_host("CASCADE_RUN_STATUS_RUNNING")
+        loader = target / 'monitor_source.py'
+        source, old_time = loader.read_bytes(), loader.stat()
+        loader.write_bytes(b"raise RuntimeError('stale bootstrap')".ljust(len(source)))
+        os.utime(loader, ns=(old_time.st_atime_ns, old_time.st_mtime_ns))
+        py_compile.compile(str(loader), doraise=True,
+                           invalidation_mode=py_compile.PycInvalidationMode.TIMESTAMP)
+        loader.write_bytes(source)
+        os.utime(loader, ns=(old_time.st_atime_ns, old_time.st_mtime_ns))
+        entry = target / 'followup_hook.py'
+        marker = self.root / 'module-reloaded'
+        original = entry.read_bytes() + f"\nPath({str(marker)!r}).write_text('before')\n".encode()
+        entry.write_bytes(original)
+        py_compile.compile(str(entry), doraise=True,
+                           invalidation_mode=py_compile.PycInvalidationMode.TIMESTAMP)
+        stamp = entry.stat()
+        proc = self.launch()
+        first = updates.runtime_build(target)
+        self.eventually(lambda: events.listener_status().get("loaded_build") == first)
+        self.assertTrue(events.register(self.owner, "first"))
+        routing.cancel_pending(self.owner, "first")
+        self.assertEqual(marker.read_text(), 'before')
+        with updates.install_lock(target):
+            entry.write_bytes(original.replace(b"'before'", b"'loaded'"))
+            os.utime(entry, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+            self.assertEqual(entry.stat().st_size, stamp.st_size)
+            second = updates.runtime_build(target)
+            self.assertNotEqual(first, second)
+            time.sleep(3.6)
+            self.assertEqual(events.listener_status()["loaded_build"], first)
+            self.assertEqual(marker.read_text(), 'before')
+        self.eventually(lambda: events.listener_status().get("loaded_build") == second)
+        self.assertEqual(marker.read_text(), 'loaded')
+        self.assertEqual(events.listener_status()["pid"], proc.pid)
+        self.assertFalse(self.journal_entries())
+        self.set_host("CASCADE_RUN_STATUS_IDLE")
+        self.eventually(self.journal_entries)
+        entry.write_bytes(original)
+        os.utime(entry, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+        self.eventually(lambda: events.listener_status().get("loaded_build") == first)
+        self.assertEqual(marker.read_text(), 'before')
+        self.assertIsNone(proc.poll())
+        self.assertEqual(len(self.journal_entries()), 1)
+        with routing.connection() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM event_outbox").fetchone()[0], 0)
+
+    def test_listener_status_does_not_trust_stale_or_unrelated_pid(self):
+        with routing.connection(True) as db:
+            db.execute("INSERT INTO event_listeners VALUES ('*',12345,?)", (os.getpid(),))
+        for pid, port in ((os.getpid()+1, 12345), (os.getpid(), 23456)):
+            followup_hook.save(self.root / '.monitor-listener.json', dict(pid=pid,port=port,build='f'*24))
+            self.assertEqual(events.listener_status()["state"], "unconfirmed")
 
     def test_retained_server_arms_only_the_requested_conversation_and_dispatch(self):
         self.launch()

@@ -15,7 +15,7 @@ class RemoteWorkspaces(unittest.TestCase):
     def test_native_membership_and_manual_groups(self):
         self.check_case("membership")
 
-    def test_live_regroup_reconnect_and_remove(self):
+    def test_native_membership_changes_and_removal(self):
         self.check_case("refresh")
 
     def test_independent_grants_and_revocation(self):
@@ -24,5 +24,5 @@ class RemoteWorkspaces(unittest.TestCase):
     def test_legacy_sessions_without_membership(self):
         self.check_case("unassigned")
 
-    def test_local_view_cancellation_disposal_and_fallback(self):
+    def test_badges_no_sidebar_override_disposal_and_fallback(self):
         self.check_case("lifecycle")

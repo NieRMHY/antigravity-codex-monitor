@@ -3,7 +3,6 @@ import json
 import re
 from datetime import datetime
 from functools import lru_cache
-from pathlib import Path
 from typing import NamedTuple
 
 from run_models import brain_roots, signature, split_model, transcript_paths

@@ -41,11 +41,19 @@ class DecisionTextTests(unittest.TestCase):
             text = "请选择哪项？\n" + markers[0] + "甲\n" + markers[1] + "乙"
             self.assertEqual([o["label"] for o in detect_text_question(text)["options"]], ["甲", "乙"])
         self.assertEqual([o["label"] for o in detect_text_question(self.decision)["options"]], ["继续只读检查", "停止任务"])
+        for text, labels in (("是否继续还是停止？", ["继续", "停止"]),
+                             ("是否采用方案甲还是方案乙？", ["采用方案甲", "方案乙"]),
+                             ("请问是否继续还是停止？", ["继续", "停止"])):
+            with self.subTest(text=text):
+                question = detect_text_question(text)
+                self.assertEqual(question["question"], text)
+                self.assertEqual([o["label"] for o in question["options"]], labels)
 
     def test_excluded_content(self):
         for body in ("```text\n" + self.issue + "\n```", "> " + self.decision,
                      "命令输出如下：\n\n" + self.issue, "引用 Issue 原文：\n" + self.issue,
                      "用户之前问：\n" + self.decision, "用户之前问我" + self.decision, "例如：\n" + self.issue,
+                     "```text\n是否继续还是停止？\n```", "> 是否继续还是停止？", "例如：\n是否继续还是停止？",
                      "如需我继续请告诉我？", self.issue + "\n以上是当时的记录。"):
             with self.subTest(body=body):
                 self.assertIsNone(detect_text_question(body))

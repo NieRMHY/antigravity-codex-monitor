@@ -246,10 +246,9 @@ class LocalProfile(unittest.TestCase):
         self.assertEqual(dsh_history.plan("unknown"), [])
         self.assertEqual({x["session"] for x in dsh_history.plan()}, {"session-1", "session-2", "session-3"})
         self.assertEqual(dsh_history.plan("fresh", str(self.cwd)), dsh_history.plan("room"))
-        self.assertEqual(dsh_history.enqueue("room"), 2)
-        self.assertEqual(dsh_history.enqueue("room"), 2)
-        (task,) = (self.home / "dsh/antigravity-monitor/pending").glob("history-*.json")
-        items = json.loads(task.read_bytes())
+        items = dsh_history.plan("room")
+        self.assertEqual(items, dsh_history.plan("room"))
+        self.assertFalse((self.home / "dsh/antigravity-monitor/pending").exists())
         self.assertEqual(
             {row["session"]: row["cwd"] for row in items}, {"session-1": str(a), "session-2": str(b)}
         )
@@ -283,17 +282,21 @@ class LocalProfile(unittest.TestCase):
         self.add_history("conflict", "room", "session-conflict", self.cwd)
         self.add_history("other", "other", "session-conflict", self.cwd)
         snapshot = {p: p.read_bytes() for p in root.rglob("*.json")}
-        self.assertEqual(dsh_history.enqueue(), 0)
+        self.assertEqual(dsh_history.plan(include_manual=False), [])
         self.assertEqual(snapshot, {p: p.read_bytes() for p in root.rglob("*.json")})
 
     @unittest.skipUnless(shutil.which("node"), "Node.js is unavailable")
-    def test_desktop_regroup_skips_late_manual_choices_and_keeps_membership(self):
+    def test_desktop_ignores_old_projection_queue_and_keeps_native_membership(self):
         for name in ("safe", "manual", "named", "removed", "renamed", "mismatch"):
             folder = self.home / name
             folder.mkdir()
             self.add_history(name, "room", "session-" + name, folder, self.cwd)
-        self.assertEqual(dsh_history.enqueue(), 6)
+        items = dsh_history.plan()
+        self.assertEqual(len(items), 6)
         root = self.home / "dsh/antigravity-monitor"
+        (root / "pending").mkdir(parents=True)
+        queue = root / "pending" / ("history-" + "a"*64 + ".json")
+        queue.write_text(json.dumps(items))
         (root / "origins").mkdir()
         for name, record in [
             ("manual", {"target": "chosen"}),
@@ -329,13 +332,13 @@ console.log(JSON.stringify(groups.map(g=>g.sessionIds)));
             check=True,
             timeout=12,
         )
-        self.assertFalse(list((root / "pending").glob("history-*.json")), proc.stderr)
+        self.assertEqual(json.loads(queue.read_bytes()), items)
         self.assertEqual(
             json.loads(proc.stdout),
-            [["session-" + s] for s in ["safe", "manual", "named", "renamed", "mismatch"]] + [[]],
+            [["session-" + s] for s in ["safe", "manual", "named", "renamed", "mismatch"]],
         )
         read = lambda name: json.loads((root / "origins" / ("session-" + name + ".json")).read_bytes())
-        self.assertEqual(read("safe")["target"], self.cwd.name)
+        self.assertNotIn("target", read("safe"))
         self.assertEqual(read("safe")["chat"], "Original title")
         self.assertEqual(read("manual"), {"target": "chosen"})
         self.assertEqual(read("named"), {"target": "monitor-name", "label": "Work"})
@@ -344,16 +347,20 @@ console.log(JSON.stringify(groups.map(g=>g.sessionIds)));
 
     def test_options_and_group_fallback(self):
         routing.save_global_defaults(dsh_defaults=dict(mode="goal", rounds=5, group="project"))
-        routing.save_global_defaults(conversation="a", chat_dsh=dict(group="named", name="Analysis"))
+        with routing.connection(True) as db:
+            db.execute("INSERT OR REPLACE INTO dsh_preferences VALUES (?,?)",
+                       ("a", json.dumps(dict(group="named", name="Analysis", rounds=5))))
         routing.save_global_defaults(dsh_defaults=dict(mode="normal", rounds=2))
         with routing.connection() as db:
             self.assertEqual(dsh_options.preferences(db, "a")["rounds"], 5)
-            self.assertEqual(dsh_options.preferences(db, "a")["name"], "Analysis")
+            self.assertEqual(dsh_options.preferences(db, "a")["group"], "project")
+            self.assertEqual(dsh_options.preferences(db, "a")["name"], "")
             self.assertEqual(dsh_options.preferences(db, "b")["mode"], "normal")
         for opts in [
             dict(mode="other"),
             dict(group="existing", target="gone"),
-            dict(group="named", name=" "),
+            dict(group="named", name="Analysis"),
+            dict(group="original"),
             dict(rounds=0),
             dict(minutes=-1),
             dict(minutes=True),

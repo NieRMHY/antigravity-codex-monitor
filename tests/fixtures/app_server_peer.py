@@ -76,7 +76,11 @@ def main():
     assert start["method"] == "turn/start" and start["params"]["effort"] == "high"
     case = start["params"]["input"][0]["text"]
     respond(start, {"turn": {"id": "turn-1"}})
-    if case == "rpc":
+    if case in ("http403", "no-detail"):
+        print("config.toml: ignored field", file=sys.stderr, flush=True)
+        error = {"message": "HTTP 403: provider rejected the request"} if case == "http403" else {}
+        emit("turn/completed", turn=dict(id="turn-1", status="failed", error=error))
+    elif case == "rpc":
         form = [dict(id="path", question="Which?", isOther=True, options=[dict(label="A", description="First")]),
                 dict(id="why", question="Reason?", options=None)]
         request(50, "item/tool/requestUserInput", questions=form)

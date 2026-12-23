@@ -3,6 +3,7 @@ import json
 import os
 from pathlib import Path
 import secrets
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -52,6 +53,34 @@ class MessagesHandler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
+
+
+class LongSessionTests(unittest.TestCase):
+    def test_long_native_log_is_read_and_export_stays_in_turn(self):
+        import session_export
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, DSH_HOME=tmp):
+            root = run_models.dsh_sessions()
+            sid = 'session-' + 'a' * 50
+            folder = root / ('project-' + 'x' * 180) / sid
+            try:
+                folder.mkdir(parents=True)
+                log = folder / "session.v4.jsonl"
+                self.assertGreater(len(str(log)), 260)
+                events = [
+                    dict(type='turn/start', time=10),
+                    dict(type='request/header', data={'header': {'config': {'model':'deepseek-flash','reasoningEffort':'low'}}}),
+                    dict(type='turn/end', time=11),
+                    dict(type='turn/start', time=15),
+                    dict(type='turn/end', time=16),
+                ]
+                log.write_text('\n'.join(map(json.dumps,events)), encoding='utf8')
+                job = dict(executor='dsh', started=9, until=13, updated=12, status='completed')
+                self.assertEqual(run_models.dsh(job, {'session_id':sid})[:2], ('deepseek-flash','low'))
+                self.assertEqual(list(session_export._native(job, sid)), events[:3])
+                self.assertFalse(run_models.dsh_paths('session-../../other'))
+            finally:
+                if root.exists():
+                    shutil.rmtree(root)
 
 
 @unittest.skipUnless(routing.executable("dsh"), "requires DeepSeek Harness")
@@ -146,11 +175,14 @@ export function apply(ctx) {
                                 _, stderr = host.communicate(timeout=5)
                     self.assertEqual(host.returncode, 0, stderr.decode("utf8", "replace"))
                     rows = [json.loads(line) for line in (project / "rows.jsonl").read_text("utf8").splitlines()]
-                    self.assertTrue(any(row["sessionId"] == second and not row["blank"] and Path(row["cwd"]) == project
-                                        for row in rows), stderr.decode("utf8", "replace"))
+                    # macOS can report /private/var for a project opened through /var.
+                    current = [(row["blank"], row["cwd"]) for row in rows if row["sessionId"] == second]
+                    self.assertTrue(any(not blank and cwd and project.samefile(cwd) for blank, cwd in current),
+                                    (current, str(project), stderr.decode("utf8", "replace")))
                     registry = json.loads((dsh_groups.home() / "storages/workspace.json").read_text("utf8"))
                     groups = [group for group in registry["tables"]["workspaces"].values() if session in group["sessionIds"]]
-                    self.assertEqual([(Path(g["path"]), g["title"]) for g in groups], [(project, "派单校验 🌲")])
+                    self.assertEqual([g["title"] for g in groups], ["派单校验 🌲"])
+                    self.assertTrue(project.samefile(groups[0]["path"]))
                     self.assertIn(second, groups[0]["sessionIds"], stderr.decode("utf8", "replace"))
                     self.assertEqual(list(pending.glob("*.json")), [])
             finally:

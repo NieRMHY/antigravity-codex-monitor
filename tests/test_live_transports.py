@@ -81,6 +81,28 @@ class LiveTransports(unittest.TestCase):
         receipt = routing.submit_question_reply("chat", "test", q["question_id"], rid, answers, attempt_id="attempt")
         self.assertEqual(receipt["delivery_state"], "accepted")
 
+    def check_failed_receipt(self, case, expected):
+        self.create(case, "codex")
+        with routing.connection(True) as db:
+            db.execute("UPDATE jobs SET trace=json_object('launch_pid',?) WHERE id='test'", (os.getpid(),))
+        with patch.dict(os.environ, ANTIGRAVITY_MONITOR_CODEX_TRANSPORT="app-server", PYTHONUTF8="1"), \
+                patch.object(routing, "executable", return_value=sys.executable), \
+                patch.object(codex_app_server, "codex_command", return_value=[
+                    sys.executable, "-X", "utf8", "-u", str(FIXTURES/"app_server_peer.py")]):
+            worker.main("test", "attempt")
+        receipt = continuation.dispatch_status.summary("chat", "test")
+        self.assertEqual(receipt["status"], "failed")
+        self.assertEqual(receipt.get("error_detail"), expected)
+        with routing.connection() as db:
+            trace = routing.job_trace(db, self.job("test"))
+        self.assertIn("config.toml: ignored field", [event.get("text") for event in trace["events"]])
+
+    def test_turn_error_precedes_stderr(self):
+        self.check_failed_receipt("http403", "HTTP 403: provider rejected the request")
+
+    def test_missing_turn_error_uses_stderr(self):
+        self.check_failed_receipt("no-detail", "config.toml: ignored field")
+
     def test_rpc_forms_approval_and_projection(self):
         def respond(q):
             if q["state"] != "open" or q["rpc_id"] == "withdrawn":

@@ -4,23 +4,86 @@ import hashlib
 import json
 from pathlib import Path
 import subprocess
+import zipfile
+import stat
+import tempfile
+
+
+INPUTS = ("plugin", "install.py", "requirements.txt", "INSTALL_SKILL.md", "INSTALL_SKILL.en.md",
+          "README.md", "README.en.md", "SECURITY.md", "LICENSE", "assets", "examples")
+HELPERS = {"plugin/install_recovery.py", "plugin/mcp_handoff.py", "plugin/monitor_source.py"}
+
+
+WATCH_FILES = {"plugin/dsh_watch.py", "plugin/dsh_alerts.py", "plugin/dsh-watch.yml",
+               "plugin/scripts/dsh-alerts.mjs"}
+SESSION_FILES = {"plugin/dsh_automation.py","plugin/dsh-resident.yml","plugin/scripts/dsh-automation.mjs",
+                 "plugin/scripts/dsh-storage.mjs","plugin/scripts/dsh-resident.mjs"}
+
+
+def package_tree(root, archive, prefix):
+    # Local candidates include tracked files plus exactly the new runtime
+    # modules, never arbitrary untracked files or local MCP configuration.
+    raw = subprocess.check_output(["git", "ls-files", "-z", "--", *INPUTS], cwd=root)
+    names = set(raw.decode().strip("\0").split("\0")) | HELPERS
+    if tuple(map(int, json.loads((root / "plugin/plugin.json").read_bytes())["version"].split("."))) >= (2, 8, 10):
+        names |= SESSION_FILES
+    if tuple(map(int, json.loads((root / "plugin/plugin.json").read_bytes())["version"].split("."))) >= (2, 8, 9):
+        names |= WATCH_FILES
+    with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED) as bundle:
+        for name in sorted(names):
+            path = root / name
+            if path.is_symlink() or path.resolve() != path or not path.is_file():
+                raise ValueError(f"Invalid package input: {name}")
+            # Leave room for timezone conversion by Windows ZIP extractors.
+            info = zipfile.ZipInfo(prefix + name, date_time=(2000, 1, 1, 0, 0, 0))
+            info.compress_type = zipfile.ZIP_DEFLATED
+            mode = 0o755 if name.endswith(".sh") else 0o644
+            info.external_attr = (stat.S_IFREG | mode) << 16
+            info.create_system = 3
+            bundle.writestr(info, path.read_bytes())
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("revision")
+    parser.add_argument("revision", help="Git commit or WORKTREE for a local, uncommitted candidate")
     parser.add_argument("destination", type=Path)
     parser.add_argument("--notes-file", type=Path, help="GitHub Release Markdown with ## 简体中文 and ## English sections; also used by rate-limited panels")
     args = parser.parse_args()
     root = Path(__file__).resolve().parents[1]
-    sha = subprocess.check_output(["git", "rev-parse", "--verify", f"{args.revision}^{{commit}}"], cwd=root, text=True).strip()
-    manifest = json.loads(subprocess.check_output(["git", "show", f"{sha}:plugin/plugin.json"], cwd=root))
+    local = args.revision == "WORKTREE"
+    if local:
+        manifest = json.loads((root / "plugin/plugin.json").read_bytes())
+    else:
+        sha = subprocess.check_output(["git", "rev-parse", "--verify", f"{args.revision}^{{commit}}"], cwd=root, text=True).strip()
+        head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=root, text=True).strip()
+        if sha == head and subprocess.check_output(
+                ["git", "status", "--porcelain", "--", *INPUTS, "ui-src", ".codex-plugin"], cwd=root):
+            parser.error("Release inputs differ from HEAD. Use WORKTREE for an unpublished candidate.")
+        manifest = json.loads(subprocess.check_output(["git", "show", f"{sha}:plugin/plugin.json"], cwd=root))
     name, tag = manifest["name"], "v" + manifest["version"]
     args.destination.mkdir(parents=True, exist_ok=True)
     archive = (args.destination / f"{name}-{tag}.zip").resolve()
-    subprocess.run(["git", "archive", "--format=zip", f"--prefix={name}-{tag}/", "-o", str(archive), sha,
-                    "--", "plugin", "install.py", "requirements.txt", "INSTALL_SKILL.md", "INSTALL_SKILL.en.md", "README.md",
-                    "README.en.md", "SECURITY.md", "LICENSE", "assets", "examples"], cwd=root, check=True)
+    prefix = f"{name}-{tag}/"
+    with tempfile.TemporaryDirectory(dir=args.destination) as stage:
+        pending = Path(stage) / archive.name
+        if local:
+            package_tree(root, pending, prefix)
+        else:
+            subprocess.run(["git", "archive", "--format=zip", f"--prefix={prefix}", "-o", str(pending), sha,
+                            "--", *INPUTS], cwd=root, check=True)
+        with zipfile.ZipFile(pending) as bundle:
+            if json.loads(bundle.read(prefix + "plugin/plugin.json")) != manifest or bundle.testzip():
+                raise ValueError("Inconsistent release archive")
+            if tuple(map(int, manifest["version"].split("."))) >= (2, 8, 8):
+                required = HELPERS | {"plugin/dispatch_worker.py", "plugin/ui/app.html", "plugin/messages.en.json"}
+                if tuple(map(int, manifest["version"].split("."))) >= (2, 8, 9):
+                    required |= WATCH_FILES
+                if tuple(map(int, manifest["version"].split("."))) >= (2, 8, 10):
+                    required |= SESSION_FILES
+                for rel in required:
+                    if not bundle.getinfo(prefix + rel).file_size:
+                        raise ValueError(f"Missing release file: {rel}")
+        pending.replace(archive)
     asset = {"name": archive.name, "state": "uploaded", "size": archive.stat().st_size,
              "browser_download_url": f"https://github.com/Lyl101010/{name}/releases/download/{tag}/{archive.name}",
              "digest": "sha256:" + hashlib.sha256(archive.read_bytes()).hexdigest()}
