@@ -191,17 +191,9 @@
   border-right: 1px solid #242830;
 }
 
-/* Lightweight background-image contours (replaces heavy 2880-vertex CSS mask) */
+/* Clean sidebar without bottom contour watermark */
 .shell .sidebar::before {
-  height: 190px;
-  background: var(--ef-contours-side-light) left bottom / 260px auto no-repeat !important;
-  opacity: 1 !important;
-  mask: none !important;
-  -webkit-mask: none !important;
-}
-[data-theme="dark"] .shell .sidebar::before {
-  background: var(--ef-contours-side-dark) left bottom / 260px auto no-repeat !important;
-  opacity: 1 !important;
+  display: none !important;
 }
 
 .side-brand {
@@ -655,7 +647,7 @@
   content: '';
   position: absolute;
   inset: 0;
-  background: var(--ef-contours-light) center top / 260px 390px repeat-y;
+  background: var(--ef-contours-light) center top / 260px 460px repeat-y;
 }
 [data-theme="dark"] .ef-stage-field {
   width: clamp(156px, 19%, 214px);
@@ -666,7 +658,7 @@
   box-shadow: inset -6px 0 0 var(--ef-signal), -14px 0 32px rgba(0, 0, 0, 0.55);
 }
 [data-theme="dark"] .ef-stage-field::before {
-  background: var(--ef-contours-dark) center top / 260px 390px repeat-y;
+  background: var(--ef-contours-dark) center top / 260px 460px repeat-y;
 }
 /* Dark-mode architectural top-right signal cap (ControlHub v3 cantilever motif) */
 [data-theme="dark"] .ef-stage-field::after {
@@ -696,7 +688,7 @@
     linear-gradient(0deg, rgba(255, 255, 255, 0.022) 1px, transparent 1px);
   background-size: 64px 64px;
 }
-/* Endfield v3.2 horizontal signal horizon line behind dialogue cards */
+/* Endfield v3.2 horizontal signal horizon line: solid bright left endcap + uniform steady line */
 [data-theme="dark"] .ef-dialogue-stage::after {
   content: '';
   position: absolute;
@@ -704,7 +696,9 @@
   right: 0;
   bottom: 132px;
   height: 2px;
-  background: linear-gradient(90deg, var(--ef-signal) 0 18px, rgba(255, 250, 0, 0.35) 18px, rgba(255, 250, 0, 0.14) 70%, var(--ef-signal) 100%);
+  background:
+    linear-gradient(90deg, #fffa00 0, #fffa00 26px, transparent 26px) left center / 100% 2px no-repeat,
+    linear-gradient(90deg, rgba(255, 250, 0, 0.54) 0, rgba(255, 250, 0, 0.54) 100%) left center / 100% 1px no-repeat;
   pointer-events: none;
   z-index: 0;
 }

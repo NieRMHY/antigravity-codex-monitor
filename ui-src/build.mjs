@@ -26,25 +26,90 @@ const js = built.outputFiles[0].text.replace(/<\/script>/gi, '<\\/script>');
 // DeepSeek Harness desktop artwork, apps/desktop/resources/icon-windows.svg at 841f76d3c51966375ebed9b25512ebce4ac02079.
 const dshIcon = fs.readFileSync(path.join(here, 'assets', 'dsh-windows.svg'), 'utf8');
 const dshLicense = fs.readFileSync(path.join(here, 'assets', 'dsh-windows.LICENSE'), 'utf8');
-// Lightweight smooth Endfield topographic contours (~1.2 KB vs 40 KB 2880-vertex mask)
-const makeContoursUri = (stroke, opacity) =>
-  'data:image/svg+xml,' + encodeURIComponent(
-    `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 480" fill="none" stroke="${stroke}" stroke-opacity="${opacity}" stroke-width="1">` +
-    `<path d="M235 64C272 52 308 74 316 112C324 150 296 196 254 202C212 208 176 174 178 134C180 94 198 76 235 64Z"/>` +
-    `<path d="M232 42C282 26 328 58 338 110C348 162 312 222 256 230C200 238 152 194 154 138C156 82 182 58 232 42Z"/>` +
-    `<path d="M228 18C292 -2 350 40 362 108C374 176 328 248 258 258C188 268 128 214 130 142C132 70 164 38 228 18Z"/>` +
-    `<path d="M224 -6C302 -30 374 22 388 106C402 190 344 276 260 288C176 300 102 234 104 146C106 58 146 18 224 -6Z"/>` +
-    `<path d="M218 -32C312 -60 398 4 414 104C430 204 362 306 262 318C162 330 76 254 78 150C80 46 124 -4 218 -32Z"/>` +
-    `<path d="M92 366C130 348 176 364 188 400C200 436 174 476 130 486C86 496 42 468 40 426C38 384 54 384 92 366Z"/>` +
-    `<path d="M84 340C136 316 198 338 214 390C230 442 194 498 134 512C74 526 16 488 14 430C12 372 32 364 84 340Z"/>` +
-    `<path d="M74 312C142 282 222 310 242 380C262 450 216 522 138 540C60 558 -12 508 -14 434C-16 360 6 342 74 312Z"/>` +
-    `<path d="M62 282C148 244 248 280 272 370C296 460 238 548 142 570C46 592 -42 530 -44 438C-46 346 -24 320 62 282Z"/>` +
-    `</svg>`
+// Lightweight mathematically seamless Endfield CAD broken-arc contours (~3 KB).
+// Two-weight concentric standard circular arcs with staggered architectural voids, micro square anchor
+// nodes, and center crosshairs — every element crossing y=0 or y=H is wrapped at y±H for exact repeat-y.
+const makeContoursUri = (stroke, opacity) => {
+  const W = 260;
+  const H = 460;
+  const op = parseFloat(opacity);
+  const rad = d => (d * Math.PI) / 180;
+  const f = n => n.toFixed(2);
+  const wrapY = (cy, margin, draw) => {
+    const out = [draw(cy)];
+    if (cy - margin < 0) out.push(draw(cy + H));
+    if (cy + margin > H) out.push(draw(cy - H));
+    return out.join('');
+  };
+  const circle = (cx, cy, r, attrs = '') =>
+    wrapY(cy, r, y => `<circle cx="${cx}" cy="${y}" r="${r}"${attrs}/>`);
+  const arc = (cx, cy, r, a0, a1, attrs = '') => {
+    let sweep = a1 - a0;
+    while (sweep < 0) sweep += 360;
+    const large = sweep > 180 ? 1 : 0;
+    return wrapY(cy, r, y => {
+      const x1 = cx + r * Math.cos(rad(a0));
+      const y1 = y + r * Math.sin(rad(a0));
+      const x2 = cx + r * Math.cos(rad(a1));
+      const y2 = y + r * Math.sin(rad(a1));
+      return `<path d="M${f(x1)} ${f(y1)}A${r} ${r} 0 ${large} 1 ${f(x2)} ${f(y2)}"${attrs}/>`;
+    });
+  };
+  const cross = (cx, cy, s, attrs = '') =>
+    wrapY(cy, s, y => `<path d="M${cx - s} ${y}h${s * 2}M${cx} ${y - s}v${s * 2}"${attrs}/>`);
+  const node = (cx, cy, r, deg, fillOp) =>
+    wrapY(cy, r + 4, y => {
+      const x = cx + r * Math.cos(rad(deg)) - 1.5;
+      const ny = y + r * Math.sin(rad(deg)) - 1.5;
+      return `<rect x="${f(x)}" y="${f(ny)}" width="3" height="3" fill="${stroke}" fill-opacity="${fillOp}" stroke="none"/>`;
+    });
+
+  const faint = ` stroke-opacity="${(op * 0.62).toFixed(2)}" stroke-width="0.85"`;
+  const mid = ` stroke-opacity="${(op * 0.96).toFixed(2)}" stroke-width="1"`;
+  const bold = ` stroke-opacity="${Math.min(1, op * 1.38).toFixed(2)}" stroke-width="1.25"`;
+  const nodeOp = Math.min(1, op * 1.7).toFixed(2);
+  const crossAttr = ` stroke-opacity="${Math.min(1, op * 1.38).toFixed(2)}"`;
+
+  const paths = [
+    // Upper-right drafting cluster (210, 114)
+    circle(210, 114, 52, faint),
+    arc(210, 114, 80, 96, 278, bold),
+    node(210, 114, 80, 96, nodeOp),
+    node(210, 114, 80, 278, nodeOp),
+    arc(210, 114, 80, 318, 42, faint),
+    arc(210, 114, 108, 126, 266, mid),
+    arc(210, 114, 108, 304, 24, mid),
+    arc(210, 114, 108, 62, 98, faint),
+    arc(210, 114, 136, 152, 248, mid),
+    arc(210, 114, 136, 286, 352, mid),
+    arc(210, 114, 136, 36, 114, faint),
+    arc(210, 114, 164, 178, 258, faint),
+    arc(210, 114, 164, 308, 46, faint),
+    cross(210, 114, 6, crossAttr),
+
+    // Lower-left drafting cluster (64, 348)
+    circle(64, 348, 52, faint),
+    arc(64, 348, 80, 274, 98, bold),
+    node(64, 348, 80, 274, nodeOp),
+    node(64, 348, 80, 98, nodeOp),
+    arc(64, 348, 80, 142, 224, faint),
+    arc(64, 348, 108, 308, 86, mid),
+    arc(64, 348, 108, 128, 208, mid),
+    arc(64, 348, 108, 246, 280, faint),
+    arc(64, 348, 136, 332, 68, mid),
+    arc(64, 348, 136, 108, 178, mid),
+    arc(64, 348, 136, 220, 294, faint),
+    arc(64, 348, 164, 352, 74, faint),
+    arc(64, 348, 164, 132, 218, faint),
+    cross(64, 348, 6, crossAttr),
+  ].join('');
+
+  return 'data:image/svg+xml,' + encodeURIComponent(
+    `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${W} ${H}" fill="none" stroke="${stroke}" stroke-opacity="${opacity}" stroke-width="1">${paths}</svg>`
   );
-const efContoursLight = makeContoursUri('#ffffff', '0.52');
-const efContoursDark = makeContoursUri('#fffa00', '0.32');
-const efContoursSideLight = makeContoursUri('#191919', '0.09');
-const efContoursSideDark = makeContoursUri('#fffa00', '0.14');
+};
+const efContoursLight = makeContoursUri('#ffffff', '0.56');
+const efContoursDark = makeContoursUri('#fffa00', '0.34');
 const syntaxLicense = fs.readFileSync(path.join(here, 'node_modules/highlight.js/LICENSE'), 'utf8');
 // Load fonts via native CSS @font-face (off-main-thread decode, zero <head> JS blocking).
 // Omit unused Google Sans Latin/Italic to keep MCP HTML payload compact and fast.
@@ -867,8 +932,6 @@ ${fs.readFileSync(path.join(here, 'trail.css'), 'utf8')}
 :root {
   --ef-contours-light: url("${efContoursLight}");
   --ef-contours-dark: url("${efContoursDark}");
-  --ef-contours-side-light: url("${efContoursSideLight}");
-  --ef-contours-side-dark: url("${efContoursSideDark}");
 }
 ${fs.readFileSync(path.join(here, 'endfield.css'), 'utf8')}
 </style>
