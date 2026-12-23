@@ -26,17 +26,35 @@ const js = built.outputFiles[0].text.replace(/<\/script>/gi, '<\\/script>');
 // DeepSeek Harness desktop artwork, apps/desktop/resources/icon-windows.svg at 841f76d3c51966375ebed9b25512ebce4ac02079.
 const dshIcon = fs.readFileSync(path.join(here, 'assets', 'dsh-windows.svg'), 'utf8');
 const dshLicense = fs.readFileSync(path.join(here, 'assets', 'dsh-windows.LICENSE'), 'utf8');
-const efContoursUri = 'data:image/svg+xml;base64,' + fs.readFileSync(path.join(here, 'assets', 'contours.svg')).toString('base64');
+// Lightweight smooth Endfield topographic contours (~1.2 KB vs 40 KB 2880-vertex mask)
+const makeContoursUri = (stroke, opacity) =>
+  'data:image/svg+xml,' + encodeURIComponent(
+    `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 480" fill="none" stroke="${stroke}" stroke-opacity="${opacity}" stroke-width="1">` +
+    `<path d="M235 64C272 52 308 74 316 112C324 150 296 196 254 202C212 208 176 174 178 134C180 94 198 76 235 64Z"/>` +
+    `<path d="M232 42C282 26 328 58 338 110C348 162 312 222 256 230C200 238 152 194 154 138C156 82 182 58 232 42Z"/>` +
+    `<path d="M228 18C292 -2 350 40 362 108C374 176 328 248 258 258C188 268 128 214 130 142C132 70 164 38 228 18Z"/>` +
+    `<path d="M224 -6C302 -30 374 22 388 106C402 190 344 276 260 288C176 300 102 234 104 146C106 58 146 18 224 -6Z"/>` +
+    `<path d="M218 -32C312 -60 398 4 414 104C430 204 362 306 262 318C162 330 76 254 78 150C80 46 124 -4 218 -32Z"/>` +
+    `<path d="M92 366C130 348 176 364 188 400C200 436 174 476 130 486C86 496 42 468 40 426C38 384 54 384 92 366Z"/>` +
+    `<path d="M84 340C136 316 198 338 214 390C230 442 194 498 134 512C74 526 16 488 14 430C12 372 32 364 84 340Z"/>` +
+    `<path d="M74 312C142 282 222 310 242 380C262 450 216 522 138 540C60 558 -12 508 -14 434C-16 360 6 342 74 312Z"/>` +
+    `<path d="M62 282C148 244 248 280 272 370C296 460 238 548 142 570C46 592 -42 530 -44 438C-46 346 -24 320 62 282Z"/>` +
+    `</svg>`
+  );
+const efContoursLight = makeContoursUri('#ffffff', '0.52');
+const efContoursDark = makeContoursUri('#fffa00', '0.32');
+const efContoursSideLight = makeContoursUri('#191919', '0.09');
+const efContoursSideDark = makeContoursUri('#fffa00', '0.14');
 const syntaxLicense = fs.readFileSync(path.join(here, 'node_modules/highlight.js/LICENSE'), 'utf8');
-// Supply font bytes directly: the offline MCP iframe has no font resource origin.
-const panelFonts = [
-  ['Google Sans', 'google-sans-latin.woff2', '400 700', 'normal', ''],
-  ['Google Sans', 'google-sans-latin-italic.woff2', '400 700', 'italic', ''],
+// Load fonts via native CSS @font-face (off-main-thread decode, zero <head> JS blocking).
+// Omit unused Google Sans Latin/Italic to keep MCP HTML payload compact and fast.
+const fontFacesCss = [
   ['Noto Sans SC UI', 'noto-sans-sc-ui.woff2', '100 900', 'normal', ''],
   ['Saira', 'Saira-var.woff2', '100 900', 'normal', '50% 125%'],
-].map(([family, file, weight, style, stretch]) => ({
-  family, weight, style, ...(stretch ? {stretch} : {}), data: fs.readFileSync(path.join(here, 'assets', 'fonts', file)).toString('base64'),
-}));
+].map(([family, file, weight, style, stretch]) => {
+  const b64 = fs.readFileSync(path.join(here, 'assets', 'fonts', file)).toString('base64');
+  return `@font-face{font-family:"${family}";src:url("data:font/woff2;base64,${b64}") format("woff2");font-weight:${weight};font-style:${style};${stretch ? `font-stretch:${stretch};` : ''}font-display:swap;}`;
+}).join('\n');
 const bolt = '<svg viewBox="0 0 20 20" aria-hidden="true"><path fill="currentColor" d="M11.8 1.8 4 11.2a.7.7 0 0 0 .54 1.15h4.02L7.8 18a.4.4 0 0 0 .7.32l7.62-9.55a.7.7 0 0 0-.55-1.14h-4.03l.95-5.48a.4.4 0 0 0-.69-.35Z"/></svg>';
 const dshSilhouette = dshIcon.match(/<path d="(M968\.002[^"]+)"/)?.[1];
 if (!dshSilhouette) throw new Error('Missing DSH routing icon');
@@ -837,13 +855,8 @@ ${syntaxLicense}
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <title>Codex Monitor</title>
-<script>
-for (const {family, weight, style, stretch, data} of ${JSON.stringify(panelFonts)}) {
-  const bytes = Uint8Array.from(atob(data), char => char.charCodeAt(0));
-  document.fonts.add(new FontFace(family, bytes, {weight, style, ...(stretch ? {stretch} : {}), display: 'swap'}));
-}
-</script>
-<style>${css}
+<style>${fontFacesCss}
+${css}
 ${fs.readFileSync(path.join(here, 'dispatch.css'), 'utf8')}
 ${fs.readFileSync(path.join(here, 'task-tools.css'), 'utf8')}
 ${fs.readFileSync(path.join(here, 'sidebar.css'), 'utf8')}
@@ -851,7 +864,12 @@ ${fs.readFileSync(path.join(here, 'conversation-menu.css'), 'utf8')}
 ${fs.readFileSync(path.join(here, 'quota.css'), 'utf8')}
 ${fs.readFileSync(path.join(here, 'inspection.css'), 'utf8')}
 ${fs.readFileSync(path.join(here, 'trail.css'), 'utf8')}
-:root { --ef-contours: url("${efContoursUri}"); }
+:root {
+  --ef-contours-light: url("${efContoursLight}");
+  --ef-contours-dark: url("${efContoursDark}");
+  --ef-contours-side-light: url("${efContoursSideLight}");
+  --ef-contours-side-dark: url("${efContoursSideDark}");
+}
 ${fs.readFileSync(path.join(here, 'endfield.css'), 'utf8')}
 </style>
 </head>

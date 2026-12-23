@@ -191,24 +191,28 @@
   border-right: 1px solid #242830;
 }
 
-/* Replace old wave with fixed-seed Endfield topographic contours */
+/* Lightweight background-image contours (replaces heavy 2880-vertex CSS mask) */
 .shell .sidebar::before {
   height: 190px;
-  background: #191919;
-  opacity: 0.085;
-  mask: var(--ef-contours) left bottom / 340px auto no-repeat;
-  -webkit-mask: var(--ef-contours) left bottom / 340px auto no-repeat;
+  background: var(--ef-contours-side-light) left bottom / 260px auto no-repeat !important;
+  opacity: 1 !important;
+  mask: none !important;
+  -webkit-mask: none !important;
 }
 [data-theme="dark"] .shell .sidebar::before {
-  background: var(--ef-signal);
-  opacity: 0.16;
+  background: var(--ef-contours-side-dark) left bottom / 260px auto no-repeat !important;
+  opacity: 1 !important;
 }
 
 .side-brand {
   position: relative;
-  gap: 8px;
-  padding: 13px 10px 12px;
+  gap: 0;
+  padding: 13px 14px 12px;
   border-bottom: 1px solid var(--border);
+}
+/* Endfield Rule #5: pure typographic CMY-registered monogram wordmark without redundant side icons */
+.brand-medallions {
+  display: none !important;
 }
 .ef-brand-spectrum {
   position: absolute;
@@ -221,46 +225,13 @@
   pointer-events: none;
 }
 
-.medal {
-  border-radius: 0;
-  border: 1px solid var(--border);
-  box-shadow: none;
-  width: 24px;
-  height: 24px;
-}
-.medal-gpt {
-  margin-left: -4px;
-  background: #191919;
-  color: var(--ef-signal);
-  box-shadow: 0 0 0 1.5px var(--surface);
-}
-[data-theme="dark"] .medal-gpt {
-  background: var(--ef-signal);
-  color: #101010;
-  border-color: var(--ef-signal);
-  box-shadow: 0 0 0 1.5px #111316;
-}
-.medal-ag {
-  background: #ffffff;
-}
-.medal-ag img,
-.medal-ag svg {
-  width: 16px;
-  height: 16px;
-  transform: none;
-}
-.medal-gpt svg {
-  width: 13px;
-  height: 13px;
-}
-
-/* Print-registered 'A' monogram + offset yellow period */
+/* Print-registered 'A' monogram + offset yellow period (pure typographic lockup) */
 .brand-title {
   font-family: var(--ef-display), var(--sans);
-  font-stretch: 102%;
-  font-size: 12.5px;
+  font-stretch: 108%;
+  font-size: 14px;
   font-weight: 800;
-  letter-spacing: 0.015em;
+  letter-spacing: 0.02em;
   text-transform: uppercase;
   display: inline-flex;
   align-items: baseline;
@@ -677,16 +648,14 @@
   background: var(--ef-signal);
   overflow: hidden;
   pointer-events: none;
+  contain: strict;
   z-index: 0;
 }
 .ef-stage-field::before {
   content: '';
   position: absolute;
   inset: 0;
-  background: #ffffff;
-  opacity: 0.48;
-  mask: var(--ef-contours) center / 540px auto repeat-y;
-  -webkit-mask: var(--ef-contours) center / 540px auto repeat-y;
+  background: var(--ef-contours-light) center top / 260px 390px repeat-y;
 }
 [data-theme="dark"] .ef-stage-field {
   width: clamp(156px, 19%, 214px);
@@ -697,8 +666,7 @@
   box-shadow: inset -6px 0 0 var(--ef-signal), -14px 0 32px rgba(0, 0, 0, 0.55);
 }
 [data-theme="dark"] .ef-stage-field::before {
-  background: var(--ef-signal);
-  opacity: 0.48;
+  background: var(--ef-contours-dark) center top / 260px 390px repeat-y;
 }
 /* Dark-mode architectural top-right signal cap (ControlHub v3 cantilever motif) */
 [data-theme="dark"] .ef-stage-field::after {
