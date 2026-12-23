@@ -2,7 +2,7 @@
 
 [简体中文](./INSTALL_SKILL.md)
 
-Download the plugin ZIP for the release and extract it. The panel is prebuilt. The separate `monitor-update.json` asset supplies the version, ZIP URL and release notes to the panel when GitHub limits update queries. Manual installation uses the ZIP alone.
+Clone `https://github.com/NieRMHY/antigravity-codex-monitor.git` or download and extract a release ZIP. The panel is prebuilt. The separate `monitor-update.json` asset supplies the version, ZIP URL and release notes to the panel when GitHub limits update queries. Manual installation uses the repo clone or ZIP alone.
 
 **If you installed Codex from the Microsoft Store on Windows, you do not need to install Codex CLI separately.** Monitor v2.7.3 and later detect the CLI bundled with the desktop app even if your terminal cannot find `codex`.
 
@@ -44,6 +44,8 @@ For an existing installation, wait for active tasks to finish, then use `install
 ## Open the English panel
 
 Open Codex Monitor in the side pane. On first use the panel shows Simplified Chinese. Choose **⋯ → Language / 语言 → English**. A wide panel has the same control beside the theme button. The first-dispatch dialog also has a language button. The choice is shared across chats on this installation and survives upgrades. Installer `--lang en` applies to the current command.
+
+> Note: This customized branch defaults to **explicit user-triggered dispatch only** (routine executor questions and in-scope approvals are answered directly by Antigravity). Copy `examples/codex-delegation-rule.md` into `~/.gemini/config/rules/` if you want proactive delegation rules.
 
 ## Uninstall
 

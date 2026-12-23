@@ -5,7 +5,7 @@
 
 **简体中文** · [English](./README.en.md) · [🎮 在线交互试玩（免安装）](https://lyl101010.github.io/antigravity-codex-monitor/)
 
-[![Version](https://img.shields.io/badge/version-2.8.10-3D6470.svg)](https://github.com/Lyl101010/antigravity-codex-monitor/releases/latest)
+[![Version](https://img.shields.io/badge/version-2.8.10-3D6470.svg)](https://github.com/NieRMHY/antigravity-codex-monitor/releases)
 [![Antigravity](https://img.shields.io/badge/Antigravity-2.x%20MCP%20App-C96442.svg)](#快速安装新用户)
 [![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-4B5563.svg)](#快速安装新用户)
 [![Windows、macOS 和 Linux 验证](https://github.com/Lyl101010/antigravity-codex-monitor/actions/workflows/verify.yml/badge.svg?branch=main)](https://github.com/Lyl101010/antigravity-codex-monitor/actions/workflows/verify.yml?query=branch%3Amain)
@@ -28,6 +28,17 @@
 > **Windows 上已装微软商店版 Codex？无需额外安装 Codex CLI。** Monitor 从 v2.7.3 起会自动识别桌面端自带的 CLI。<br>
 > 🤖 **想让 AI 直接帮你装？** 看 [`INSTALL_SKILL.md`](./INSTALL_SKILL.md) 或跳到下方 [复制一句话一键安装](#方式一让-antigravity-帮你一键装推荐)。<br>
 > 💡 **还没装也想先点着玩？** 直接点开浏览器 [在线交互面板（浅色 Codex）](https://lyl101010.github.io/antigravity-codex-monitor/) / [深色 DSH 视角](https://lyl101010.github.io/antigravity-codex-monitor/?theme=dark)，或克隆仓库后用浏览器打开 `plugin/ui/app.html?demo=1`。
+
+---
+
+## 本分支特色改动（相对上游）
+
+在完整保留上游 `v2.8.10` 全部功能的前提下，本仓库做了 4 项面向日常开发的定制优化：
+
+1. **显式触发才派单 + 规则大幅精简**：重写 `plugin/rules/AGENTS.md`（常驻规则体积缩减约 78%），默认**不主动派单**，仅在用户显式说明派单或操作面板时触发，避免在无需派单的项目中误触发或污染 Codex / DSH 上下文。
+2. **常规问答与范围内审批由 Antigravity 代答**：执行器提出的常规技术选择、参数确认与约定范围内的审批，由 Antigravity 直接评估并通过 `reply_to_monitor_question` 回复；仅破坏性/高风险操作、真实需求权衡或首单执行器选择交由用户拍板。
+3. **未绑定新对话首单自动恢复**：修复新开对话首次派单且右侧面板尚未绑定该对话 ID 时面板无响应的问题——即使未切换到「全部历史」，未绑定面板也会自动拉起 `status='pending'` 的待确认首单供直接选择。
+4. **独立更新源指向本仓库**：面板检查更新默认指向 `NieRMHY/antigravity-codex-monitor`（支持通过环境变量 `ANTIGRAVITY_MONITOR_UPDATE_REPO` 覆盖），避免自动更新把定制改动覆盖回上游版本。
 
 ---
 
@@ -83,8 +94,8 @@
   在 Antigravity 标准插件目录安装或升级时，默认启用内置 **Followup Sidecar**：任务完成、失败、中止或等待回答时，等原聊天空闲后自动回传回执；切去别的聊天或关掉面板都不影响投递，等待期间**零模型轮询、无 20 次上限**（详见 [Sidecar 配置说明](https://antigravity.google/docs/sidecars/#user-configuration-configjson)）。若当前环境暂不支持 Sidecar，会自动降级为宿主 `schedule` 定时跟进（每单最多检查 20 次）。
 
   Windows 中文用户名无需更改系统代码页。通知优先使用宿主提供的 `ANTIGRAVITY_AGENTAPI_EXE`，也能从标准 UTF-8 批处理入口定位原生程序。若普通回执仍积压，可查看 `sidecar.log` 中对应事件的退出码和错误摘要。
-- **开箱即用的主动派单分工规则**<br>
-  启用插件后，新对话自动加载内置协作规则：Antigravity 默认担任架构师、验收官与总结撰写者，遇到功能实现、重构、写脚本、补单测、批处理、绘图与方案评审会**默认主动派单**给 Codex 或 DSH，无需每次提醒；1–3 行微小改动直接完成，你说「你直接改」「先讲方案」或「暂停」时严格遵从。
+- **精简可控的显式触发派单规则（本分支定制）**<br>
+  启用插件后，默认**不主动派单**，仅在你显式说明派单（如“派给 Codex / DSH”“交给 Monitor 执行”）或操作面板时才触发，不污染无关项目且显著降低常驻规则上下文开销；执行器的常规提问与约定范围内审批由 Antigravity 直接判断并通过 `reply_to_monitor_question` 回复，仅高风险/破坏性操作、真实需求权衡或首单执行器选择交由你拍板。如需改为默认主动派单，可复制 [`examples/codex-delegation-rule.md`](./examples/codex-delegation-rule.md) 到 `~/.gemini/config/rules/` 自定义。
 
 ### 3. 并发隔离与免维护更新
 
@@ -211,14 +222,14 @@ Monitor 使用内置的 `monitor-dispatch` 技能。安装器会保留独立的 
 
 把下面这段话直接发给 Antigravity，它会自动完成克隆、环境体检、安装和真实 MCP 握手验收：
 
-> 请帮我克隆 `https://github.com/Lyl101010/antigravity-codex-monitor.git`，阅读仓库内的 `INSTALL_SKILL.md`，然后依次执行 `python -m pip install -r requirements.txt`、`python install.py doctor --json`、`python install.py install --json` 和 `python install.py verify --json` 完成部署验收。如果 `executors.codex.available` 为 `true`，直接使用检测到的 CLI，跳过独立版安装。
+> 请帮我克隆 `https://github.com/NieRMHY/antigravity-codex-monitor.git`，阅读仓库内的 `INSTALL_SKILL.md`，然后依次执行 `python -m pip install -r requirements.txt`、`python install.py doctor --json`、`python install.py install --json` 和 `python install.py verify --json` 完成部署验收。如果 `executors.codex.available` 为 `true`，直接使用检测到的 CLI，跳过独立版安装。
 
 ### 方式二：手动命令行安装
 
-去 [Releases](https://github.com/Lyl101010/antigravity-codex-monitor/releases/latest) 下载最新版 `.zip` 解压，或 `git clone` 仓库后在目录内运行：
+使用 `git clone` 克隆本仓库（或去 [Releases](https://github.com/NieRMHY/antigravity-codex-monitor/releases) 下载打包版本解压），在目录内运行：
 
 ```bash
-git clone https://github.com/Lyl101010/antigravity-codex-monitor.git
+git clone https://github.com/NieRMHY/antigravity-codex-monitor.git
 cd antigravity-codex-monitor
 
 # 1. 安装 Python 依赖
@@ -269,7 +280,7 @@ python install.py verify
 - **平滑继承全部数据**：2.x 新增可选的 DSH 支持，**只用 Codex 的工作流完全不受影响**；历史记录、对话执行器记忆、Python 环境、MCP 环境变量与工作区命名全部自动保留。
 - **懒人升级（发给 Antigravity）**：
   > 请帮我把 `antigravity-codex-monitor` 更新到最新版本（下载最新 Release 或在本地仓库 `git pull`），在目录里依次执行 `python -m pip install -r requirements.txt`、`python install.py install --force` 和 `python install.py verify`，完成后告诉我结果。
-- **手动升级（3 条命令）**：下载解压 [最新 Release](https://github.com/Lyl101010/antigravity-codex-monitor/releases/latest)（或在原仓库 `git pull`）后运行：
+- **手动升级（3 条命令）**：在本地仓库执行 `git pull`（或下载解压 [Releases](https://github.com/NieRMHY/antigravity-codex-monitor/releases) 压缩包）后运行：
   ```bash
   python -m pip install -r requirements.txt
   python install.py install --force
@@ -282,7 +293,7 @@ python install.py verify
 ## 进阶玩法与常用配置
 
 ### 可选：深度自定义全局派单规则
-插件自带规则已默认引导 Antigravity 将实现、重构、脚本、单测、可视化与评审主动派给 Codex / DSH。想按个人习惯细化分工边界（例如结合远程 GPU 服务器 SSH 工作流），可将 [`examples/codex-delegation-rule.md`](./examples/codex-delegation-rule.md) 复制到 `~/.gemini/config/rules/` 自行调整。
+本分支自带的 `plugin/rules/AGENTS.md` 默认采用**仅用户显式触发才派单**的精简规则。若你希望开启默认主动派单，或按个人习惯细化分工边界（例如结合远程 GPU 服务器 SSH 工作流），可将 [`examples/codex-delegation-rule.md`](./examples/codex-delegation-rule.md) 复制到 `~/.gemini/config/rules/` 自行调整。
 
 <details>
 <summary><strong>🛠️ 环境变量、便携版 CLI 路径与手动中止/归档命令（点击展开）</strong></summary>
@@ -298,6 +309,7 @@ python install.py verify
 | `ANTIGRAVITY_MONITOR_DSH_STORED_AUTH=1` | 允许复用 DSH Desktop 已保存的登录凭据 | 默认关闭，按需开启 |
 | `ANTIGRAVITY_MONITOR_WRITE_SANDBOX` | 控制写任务沙盒；设为 `workspace-write` 可限制在工作区内（升级保留） | `full-access`（只读派单固定 `read-only`） |
 | `ANTIGRAVITY_MONITOR_FOLLOWUP_MODE` | 覆盖自动跟进方式：`auto`、`event` 或 `timer` | `auto`（优先事件通知，自动降级定时） |
+| `ANTIGRAVITY_MONITOR_UPDATE_REPO` | 覆盖面板检查更新所用的 GitHub 仓库（`owner/repo`） | `NieRMHY/antigravity-codex-monitor` |
 
 **命令行手动中止 / 归档旧记录**（在插件安装目录执行）：
 - 中止运行中的派单：`python dispatch_log.py --cancel <派单编号>`（也可在面板任务菜单或聊天中直接叫停）
@@ -364,7 +376,7 @@ antigravity-codex-monitor/
 │   ├── conversation_delete.py       # 两步确认永久清理派单会话与历史
 │   ├── updates.py                   # 面板内版本检查与安全就地升级
 │   ├── sidecars/followup/           # Antigravity App 事件通知 Sidecar 清单
-│   ├── rules/AGENTS.md              # 随插件自动加载的默认主动协作规则
+│   ├── rules/AGENTS.md              # 随插件自动加载的精简显式触发协作规则
 │   ├── skills/monitor-dispatch/SKILL.md # 内嵌跨平台派单与跟进 Skill
 │   ├── scripts/                     # 跨平台启动与 DSH 辅助脚本 (ps1 / sh / py / mjs)
 │   └── ui/app.html                  # 预编译单文件前端（用户安装无需 Node.js）

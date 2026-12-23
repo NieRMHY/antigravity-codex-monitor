@@ -5,7 +5,7 @@
 
 [简体中文](./README.md) · **English** · [🎮 Live Interactive Demo (No Install)](https://lyl101010.github.io/antigravity-codex-monitor/?lang=en)
 
-[![Version](https://img.shields.io/badge/version-2.8.10-3D6470.svg)](https://github.com/Lyl101010/antigravity-codex-monitor/releases/latest)
+[![Version](https://img.shields.io/badge/version-2.8.10-3D6470.svg)](https://github.com/NieRMHY/antigravity-codex-monitor/releases)
 [![Antigravity](https://img.shields.io/badge/Antigravity-2.x%20MCP%20App-C96442.svg)](#quick-install-new-users)
 [![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-4B5563.svg)](#quick-install-new-users)
 [![Windows, macOS, and Linux verification](https://github.com/Lyl101010/antigravity-codex-monitor/actions/workflows/verify.yml/badge.svg?branch=main)](https://github.com/Lyl101010/antigravity-codex-monitor/actions/workflows/verify.yml?query=branch%3Amain)
@@ -28,6 +28,17 @@ During a task, the panel reads local state about every 0.8 seconds. When idle, i
 > **Installed Codex from the Microsoft Store on Windows? You can skip the separate CLI installation.** Monitor v2.7.3 and later automatically detect the CLI bundled with the desktop app.<br>
 > 🤖 **Want your AI agent to install it for you?** See [`INSTALL_SKILL.en.md`](./INSTALL_SKILL.en.md) or jump to [One-Prompt Agent Install](#option-1-let-antigravity-install-it-for-you-recommended).<br>
 > 💡 **Want to click around first?** Try the zero-install [Live Interactive Demo (Light Codex)](https://lyl101010.github.io/antigravity-codex-monitor/?lang=en) / [Dark DSH Theme](https://lyl101010.github.io/antigravity-codex-monitor/?theme=dark&lang=en), or open `plugin/ui/app.html?demo=1&lang=en` locally in any browser.
+
+---
+
+## Customizations in This Branch (vs. Upstream)
+
+While preserving all upstream `v2.8.10` capabilities, this derivative adds 4 workflow-focused customizations:
+
+1. **Explicit-trigger-only dispatch & slimmed rules**: Rewrote `plugin/rules/AGENTS.md` (~78% smaller always-on footprint) so Antigravity **never dispatches proactively**—only when you explicitly ask to dispatch or operate Monitor—preventing unintended dispatches and avoiding prompt pollution across projects.
+2. **Agent-handled routine questions & in-scope approvals**: Routine executor questions, technical choices, and safe in-scope approvals are evaluated and answered directly by Antigravity via `reply_to_monitor_question`; only destructive/high-risk actions, genuine requirement trade-offs, or first-dispatch executor selection are escalated to the user.
+3. **Unbound panel pending-dispatch recovery**: Fixed the issue where a newly opened chat's first dispatch showed nothing in an unbound side pane—even with **All History** turned off, an unbound panel automatically surfaces `status='pending'` dispatches so you can confirm immediately.
+4. **Custom update source**: In-panel update checks point to `NieRMHY/antigravity-codex-monitor` by default (overridable via `ANTIGRAVITY_MONITOR_UPDATE_REPO`), preventing upstream releases from overwriting local customizations.
 
 ---
 
@@ -83,8 +94,8 @@ Switching to DeepSeek Harness shifts the panel into its signature blue palette w
   Installing or upgrading in the standard Antigravity App plugin directory automatically enables Monitor's **Followup Sidecar**: completions, errors, stops, and pending questions arrive back in the originating chat once idle—even if you switch chats or close the panel—with **zero model polling and no 20-check cap** while waiting ([Sidecar docs](https://antigravity.google/docs/sidecars/#user-configuration-configjson)). Automatically falls back to host timer follow-up (up to 20 checks) when the sidecar is unavailable.
 
   Windows users with non-ASCII profile paths can keep their current code page. Notifications prefer the executable supplied by `ANTIGRAVITY_AGENTAPI_EXE` and can also resolve the native executable from a standard UTF-8 batch wrapper. For pending receipts, check the event ID, exit code and diagnostic excerpt in `sidecar.log`.
-- **Built-In Proactive Delegation Rules**<br>
-  Enabling the plugin automatically loads collaboration rules in new chats: Antigravity focuses on architecture, independent verification, and concise summaries while **proactively dispatching** coding, refactoring, scripts, tests, charts, and read-only reviews to Codex or DSH—handling 1–3 line micro-edits directly and strictly honoring requests to edit directly, plan only, or pause.
+- **Explicit-Trigger Delegation Rules (Custom Branch)**<br>
+  Enabling the plugin loads slim collaboration rules that **do not dispatch proactively**—Antigravity handles tasks directly unless you explicitly ask to dispatch to Codex/DSH or open Monitor, keeping always-on context minimal. Routine executor questions and in-scope approvals are answered directly by Antigravity via `reply_to_monitor_question`, escalating only destructive/high-risk actions, genuine trade-offs, or first-dispatch executor choice. Copy [`examples/codex-delegation-rule.md`](./examples/codex-delegation-rule.md) into `~/.gemini/config/rules/` if you prefer proactive delegation.
 
 ### 3. Safe Concurrency & Effortless Maintenance
 
@@ -211,14 +222,14 @@ Pick the case that matches your machine:
 
 Paste this prompt into Antigravity:
 
-> Clone `https://github.com/Lyl101010/antigravity-codex-monitor.git`, read `INSTALL_SKILL.en.md`, and run `python3 -m pip install -r requirements.txt`, `python3 install.py doctor --lang en --json`, `python3 install.py install --lang en --json`, and `python3 install.py verify --lang en --json` to deploy and verify the plugin. If `executors.codex.available` is `true`, use the detected CLI and skip the standalone installation.
+> Clone `https://github.com/NieRMHY/antigravity-codex-monitor.git`, read `INSTALL_SKILL.en.md`, and run `python3 -m pip install -r requirements.txt`, `python3 install.py doctor --lang en --json`, `python3 install.py install --lang en --json`, and `python3 install.py verify --lang en --json` to deploy and verify the plugin. If `executors.codex.available` is `true`, use the detected CLI and skip the standalone installation.
 
 ### Option 2: Install Monitor Manually
 
-Clone the repo or download and extract the latest `.zip` from [Releases](https://github.com/Lyl101010/antigravity-codex-monitor/releases/latest), then run:
+Clone this repo (or extract a release `.zip` from [Releases](https://github.com/NieRMHY/antigravity-codex-monitor/releases)), then run:
 
 ```bash
-git clone https://github.com/Lyl101010/antigravity-codex-monitor.git
+git clone https://github.com/NieRMHY/antigravity-codex-monitor.git
 cd antigravity-codex-monitor
 
 python3 -m pip install -r requirements.txt
@@ -262,7 +273,7 @@ The dialog shows the Monitor and terminal versions separately. If an older Deskt
 - **Zero data loss**: Version 2 adds optional DSH support while **keeping Codex-only workflows completely unchanged**. Your history, per-chat executor choices, Python environment, MCP env settings, and workspace naming rules all carry over automatically.
 - **One-Prompt Agent Upgrade (paste into Antigravity)**:
   > Please update `antigravity-codex-monitor` to the latest release (download the latest Release ZIP or run `git pull` in my local clone), run `python3 -m pip install -r requirements.txt`, `python3 install.py install --lang en --force`, and `python3 install.py verify --lang en`, and report the result.
-- **Manual CLI Upgrade**: Extract the [latest Release](https://github.com/Lyl101010/antigravity-codex-monitor/releases/latest) (or `git pull`) and run:
+- **Manual CLI Upgrade**: Run `git pull` in your local clone (or extract a release `.zip` from [Releases](https://github.com/NieRMHY/antigravity-codex-monitor/releases)) and run:
   ```bash
   python3 -m pip install -r requirements.txt
   python3 install.py install --lang en --force
@@ -275,7 +286,7 @@ The dialog shows the Monitor and terminal versions separately. If an older Deskt
 ## Advanced Configuration & Troubleshooting
 
 ### Optional: Customizing Global Delegation Rules
-The bundled plugin rules automatically guide Antigravity to delegate implementation, refactoring, scripting, tests, visuals, and reviews to Codex or DSH. To tailor those boundaries further (for example, pairing local Codex coding with remote GPU SSH workflows), copy [`examples/codex-delegation-rule.md`](./examples/codex-delegation-rule.md) into `~/.gemini/config/rules/` and adjust as needed.
+This branch's bundled `plugin/rules/AGENTS.md` uses **explicit user-triggered dispatch only** by default. If you want proactive delegation or custom boundaries (for example, pairing local Codex coding with remote GPU SSH workflows), copy [`examples/codex-delegation-rule.md`](./examples/codex-delegation-rule.md) into `~/.gemini/config/rules/` and adjust as needed.
 
 <details>
 <summary><strong>🛠️ Environment variables, portable CLI paths & manual cancel/archive commands</strong></summary>
@@ -291,6 +302,7 @@ Add any of these under `env` in the MCP entry launching `server.py` inside `~/.g
 | `ANTIGRAVITY_MONITOR_DSH_STORED_AUTH=1` | Opt in to credentials saved in DSH Desktop | Disabled |
 | `ANTIGRAVITY_MONITOR_WRITE_SANDBOX` | Set `workspace-write` to restrict write tasks to the workspace (preserved across upgrades) | `full-access` (read-only tasks always use `read-only`) |
 | `ANTIGRAVITY_MONITOR_FOLLOWUP_MODE` | Override follow-up delivery (`auto`, `event`, or `timer`) | `auto` (prefers event sidecar, falls back to timer) |
+| `ANTIGRAVITY_MONITOR_UPDATE_REPO` | Override the GitHub repo (`owner/repo`) checked for panel updates | `NieRMHY/antigravity-codex-monitor` |
 
 **Manual CLI cancellation & archiving** (run inside the installed plugin directory):
 - Stop a running dispatch: `python3 dispatch_log.py --cancel DISPATCH_ID` (or stop from the panel menu / chat)
@@ -357,7 +369,7 @@ antigravity-codex-monitor/
 │   ├── conversation_delete.py       # Two-step scope preview & permanent session deletion
 │   ├── updates.py                   # Opt-in release check & safe in-place updater
 │   ├── sidecars/followup/           # Antigravity App event-notification sidecar manifest
-│   ├── rules/AGENTS.md              # Bundled default proactive collaboration rules
+│   ├── rules/AGENTS.md              # Bundled slim explicit-trigger delegation rules
 │   ├── skills/monitor-dispatch/SKILL.md # Bundled cross-platform delegation & follow-up skill
 │   ├── scripts/                     # Cross-platform runner & DSH helper scripts (ps1 / sh / py / mjs)
 │   └── ui/app.html                  # Precompiled single-file UI (no Node.js required for users)
