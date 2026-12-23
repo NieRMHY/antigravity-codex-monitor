@@ -695,5 +695,7 @@
   "未加载 DSH 桌面桥接": "DSH Desktop bridge offline",
   "正在核对派单状态": "Checking dispatch status",
   "DSH 桌面桥接已连接": "DSH Desktop bridge connected",
-  "请先选择属于反重力对话的任务。": "Select a task from an Antigravity chat first."
+  "请先选择属于反重力对话的任务。": "Select a task from an Antigravity chat first.",
+  "按执行器筛选": "Filter by executor",
+  "全部": "All"
 }

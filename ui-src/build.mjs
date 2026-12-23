@@ -26,14 +26,16 @@ const js = built.outputFiles[0].text.replace(/<\/script>/gi, '<\\/script>');
 // DeepSeek Harness desktop artwork, apps/desktop/resources/icon-windows.svg at 841f76d3c51966375ebed9b25512ebce4ac02079.
 const dshIcon = fs.readFileSync(path.join(here, 'assets', 'dsh-windows.svg'), 'utf8');
 const dshLicense = fs.readFileSync(path.join(here, 'assets', 'dsh-windows.LICENSE'), 'utf8');
+const efContoursUri = 'data:image/svg+xml;base64,' + fs.readFileSync(path.join(here, 'assets', 'contours.svg')).toString('base64');
 const syntaxLicense = fs.readFileSync(path.join(here, 'node_modules/highlight.js/LICENSE'), 'utf8');
 // Supply font bytes directly: the offline MCP iframe has no font resource origin.
 const panelFonts = [
-  ['Google Sans', 'google-sans-latin.woff2', '400 700', 'normal'],
-  ['Google Sans', 'google-sans-latin-italic.woff2', '400 700', 'italic'],
-  ['Noto Sans SC UI', 'noto-sans-sc-ui.woff2', '100 900', 'normal'],
-].map(([family, file, weight, style]) => ({
-  family, weight, style, data: fs.readFileSync(path.join(here, 'assets', 'fonts', file)).toString('base64'),
+  ['Google Sans', 'google-sans-latin.woff2', '400 700', 'normal', ''],
+  ['Google Sans', 'google-sans-latin-italic.woff2', '400 700', 'italic', ''],
+  ['Noto Sans SC UI', 'noto-sans-sc-ui.woff2', '100 900', 'normal', ''],
+  ['Saira', 'Saira-var.woff2', '100 900', 'normal', '50% 125%'],
+].map(([family, file, weight, style, stretch]) => ({
+  family, weight, style, ...(stretch ? {stretch} : {}), data: fs.readFileSync(path.join(here, 'assets', 'fonts', file)).toString('base64'),
 }));
 const bolt = '<svg viewBox="0 0 20 20" aria-hidden="true"><path fill="currentColor" d="M11.8 1.8 4 11.2a.7.7 0 0 0 .54 1.15h4.02L7.8 18a.4.4 0 0 0 .7.32l7.62-9.55a.7.7 0 0 0-.55-1.14h-4.03l.95-5.48a.4.4 0 0 0-.69-.35Z"/></svg>';
 const dshSilhouette = dshIcon.match(/<path d="(M968\.002[^"]+)"/)?.[1];
@@ -836,9 +838,9 @@ ${syntaxLicense}
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <title>Codex Monitor</title>
 <script>
-for (const {family, weight, style, data} of ${JSON.stringify(panelFonts)}) {
+for (const {family, weight, style, stretch, data} of ${JSON.stringify(panelFonts)}) {
   const bytes = Uint8Array.from(atob(data), char => char.charCodeAt(0));
-  document.fonts.add(new FontFace(family, bytes, {weight, style, display: 'swap'}));
+  document.fonts.add(new FontFace(family, bytes, {weight, style, ...(stretch ? {stretch} : {}), display: 'swap'}));
 }
 </script>
 <style>${css}
@@ -849,6 +851,8 @@ ${fs.readFileSync(path.join(here, 'conversation-menu.css'), 'utf8')}
 ${fs.readFileSync(path.join(here, 'quota.css'), 'utf8')}
 ${fs.readFileSync(path.join(here, 'inspection.css'), 'utf8')}
 ${fs.readFileSync(path.join(here, 'trail.css'), 'utf8')}
+:root { --ef-contours: url("${efContoursUri}"); }
+${fs.readFileSync(path.join(here, 'endfield.css'), 'utf8')}
 </style>
 </head>
 <body>
@@ -905,9 +909,10 @@ ${dshLicense}
         </span>
       </div>
       <div class="brand-copy">
-        <span class="brand-title">Antigravity<span class="brand-x">×</span><span id="brand-executor">Codex</span></span>
+        <span class="brand-title"><span class="ef-mark-a" aria-hidden="true"><span class="ef-mark-c">A</span><span class="ef-mark-m">A</span><span class="ef-mark-k">A</span><i class="ef-mark-cmy"></i></span><span class="sr-only">A</span>NTIGRAVITY<span class="brand-x">×</span><span id="brand-executor">Codex</span></span>
         <span class="brand-sub">调度与实时监控</span>
       </div>
+      <span class="ef-brand-spectrum" aria-hidden="true"><span class="ef-cmy-cover"></span></span>
     </div>
     <div class="side-head">
       <button id="side-scope" type="button" data-history-scope class="history-scope"></button>
@@ -915,12 +920,19 @@ ${dshLicense}
         <svg class="search-icon" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><circle cx="9" cy="9" r="5.5"/><path d="M13.5 13.5L17 17" stroke-linecap="round"/></svg>
         <input id="side-search" class="ctrl-input" type="search" placeholder="搜索对话..." />
       </div>
+      <div id="side-exec-filter" class="side-exec-filter" role="group" aria-label="按执行器筛选">
+        <button type="button" data-exec-filter="all" aria-pressed="true">全部</button>
+        <button type="button" data-exec-filter="codex" aria-pressed="false"><i class="exec-dot" data-exec="codex" aria-hidden="true"></i>Codex</button>
+        <button type="button" data-exec-filter="dsh" aria-pressed="false"><i class="exec-dot" data-exec="dsh" aria-hidden="true"></i>DSH</button>
+      </div>
     </div>
     <div id="side-list" class="side-list"></div>
   </aside>
 
   <section id="chat-pane" class="chat-pane">
     <header class="chat-header">
+      <div class="ef-cmy-bar" aria-hidden="true"><span class="ef-cmy-cover"></span></div>
+      <div class="ef-edge-wipe" id="ef-edge-wipe" aria-hidden="true"></div>
       <div class="route-control" id="route-control" hidden>
         <span class="route-label">下一个派发任务给</span><div class="route-options" id="route-options" role="group" aria-label="选择下一个派发任务的执行器">
           <button type="button" data-route-pick="codex" aria-pressed="false"><span id="route-codex-icon" aria-hidden="true"></span>Codex</button><button type="button" data-route-pick="dsh" aria-pressed="false" title="DeepSeek Harness"><svg class="route-dsh-icon" viewBox="100 140 900 790" aria-hidden="true"><path fill="currentColor" d="${dshSilhouette}"/></svg>DSH</button>
@@ -936,6 +948,11 @@ ${dshLicense}
             <svg viewBox="0 0 20 20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"><path d="m10 2 7 4v8l-7 4-7-4V6Zm-7 4 7 4 7-4m-7 4v8"/></svg>
             <span class="model-entry-label"><span class="model-entry-brand" id="model-entry-brand">Codex </span>模型</span><span id="model-entry-value">跟随配置</span>
             <span id="model-entry-effort">智能分档</span>
+          </button>
+          <button id="peer-model-settings-btn" type="button" aria-haspopup="dialog" aria-controls="model-settings" hidden>
+            <svg viewBox="0 0 20 20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"><path d="m10 2 7 4v8l-7 4-7-4V6Zm-7 4 7 4 7-4m-7 4v8"/></svg>
+            <span class="model-entry-label"><span class="model-entry-brand" id="peer-model-entry-brand">DSH </span>模型</span><span id="peer-model-entry-value">跟随配置</span>
+            <span id="peer-model-entry-effort">智能分档</span>
           </button>
           <button id="workspace-btn" type="button" aria-haspopup="dialog" aria-controls="workspace-dialog" hidden>
             ${workspaceIcon}<span id="workspace-current"></span>${pickerChevron}
@@ -1290,8 +1307,14 @@ ${dshLicense}
     <div id="route-notice" class="route-notice" role="status" tabindex="-1" hidden><span id="route-message"></span>
       <button type="button" data-retry class="retry-detect" hidden>重试检测</button>
     </div>
-    <div id="chat-scroll" class="chat-scroll">
-      <div id="chat-feed" class="chat-feed"></div>
+    <div class="ef-dialogue-stage">
+      <div class="ef-stage-field" aria-hidden="true">
+        <span class="ef-field-cover"></span>
+        <span class="ef-field-edge">MONITOR // TELEMETRY</span>
+      </div>
+      <div id="chat-scroll" class="chat-scroll">
+        <div id="chat-feed" class="chat-feed"></div>
+      </div>
     </div>
     <div id="cli-footer" class="cli-footer" hidden>
       <button class="cli-badge" id="cli-badge" type="button" aria-haspopup="dialog">

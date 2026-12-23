@@ -1191,7 +1191,10 @@ function applyTheme(theme: string | undefined): void {
   }
 }
 
+let executorFilter: 'all' | Executor = 'all';
+
 function matchesSearch(s: Session): boolean {
+  if (executorFilter !== 'all' && (s.executor || 'codex') !== executorFilter) return false;
   const q = searchQuery.trim().toLowerCase();
   if (!q || state.history_query?.toLowerCase() === q) return true;
   const blob = s.session_id + ' ' + (s.dispatch_ids || []).join(' ') + ' ' + s.project + ' ' + (s.display_title || '') + ' ' + s.cwd + ' ' + s.model + ' ' + s.turns.map((t) => t.prompt + ' ' + t.final_message).join(' ');
@@ -1262,6 +1265,10 @@ function selectSession(sessionId: string | null): void {
   if (selected?.history_preview) refresh = true;
   if (selected && !matchesSearch(selected)) {
     searchQuery = '';
+    executorFilter = 'all';
+    document.querySelectorAll<HTMLButtonElement>('#side-exec-filter [data-exec-filter]').forEach(b => {
+      b.setAttribute('aria-pressed', String(b.dataset.execFilter === 'all'));
+    });
     document.querySelectorAll<HTMLInputElement>('#side-search, #picker-search').forEach(input => { input.value = ''; });
     refresh = true;
   }
@@ -1308,8 +1315,9 @@ function syncRouteUi(executor?: Executor, status?: string, multitask = false): v
   document.documentElement.setAttribute('data-route', route || 'neutral');
   const brand = document.getElementById('brand-executor');
   const medal = document.getElementById('brand-medal');
-  if (brand && medal && brand.textContent !== executorLabel(route || undefined)) {
-    brand.textContent = executorLabel(route || undefined);
+  const brandLabel = available.length > 1 ? 'Monitor' : executorLabel(route || undefined);
+  if (brand && medal && brand.textContent !== brandLabel) {
+    brand.textContent = brandLabel;
     medal.innerHTML = route === 'dsh' ? DSH_SVG : OPENAI_SVG;
   }
   const showRoute = bound && !!route && !pending;
@@ -1547,11 +1555,53 @@ async function confirmDispatch(executor: Executor): Promise<void> {
   }
 }
 
+let endfieldIntroPlayed = false;
+let endfieldIntroTimer = 0;
+let endfieldWipeTimer = 0;
+
+function prefersReducedMotion(): boolean {
+  return !!window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches;
+}
+
+function playEndfieldIntro(): void {
+  if (endfieldIntroPlayed || prefersReducedMotion()) return;
+  endfieldIntroPlayed = true;
+  const root = document.documentElement;
+  if (!root?.classList) return;
+  root.classList.add('ef-booting');
+  window.clearTimeout(endfieldIntroTimer);
+  endfieldIntroTimer = window.setTimeout(() => {
+    root.classList.remove('ef-booting');
+  }, 760);
+  const mq = window.matchMedia?.('(prefers-reduced-motion: reduce)');
+  mq?.addEventListener?.('change', () => {
+    if (mq.matches) {
+      window.clearTimeout(endfieldIntroTimer);
+      root.classList.remove('ef-booting');
+    }
+  });
+}
+
+function triggerEndfieldWipe(): void {
+  if (prefersReducedMotion()) return;
+  const bar = document.getElementById('ef-edge-wipe');
+  if (!bar) return;
+  bar.classList.remove('is-wiping');
+  void bar.offsetWidth;
+  bar.classList.add('is-wiping');
+  window.clearTimeout(endfieldWipeTimer);
+  endfieldWipeTimer = window.setTimeout(() => {
+    bar.classList.remove('is-wiping');
+  }, 320);
+}
+
 async function submitSetting(name: string, args: Record<string, unknown>, saved?: (result: DashboardState) => void): Promise<boolean> {
+  const prevExecutor = name === 'set_monitor_executor' ? state.route_executor : undefined;
   if (demoMode) {
     switch (name) {
       case 'set_monitor_executor':
         state.route_executor = args.executor as Executor;
+        if (args.executor !== prevExecutor) triggerEndfieldWipe();
         break;
       case 'save_workspace_mode':
         state.workspace_mode = args.workspace_mode as WorkspaceMode;
@@ -1590,6 +1640,7 @@ async function submitSetting(name: string, args: Record<string, unknown>, saved?
       throw new Error(String((res.structuredContent as {error?: string} | undefined)?.error || (res.content as any[])?.find(c=>c.type==="text")?.text || tr("保存失败，请重试")));
     }
     if (epoch === stateEpoch) applyIncoming(data);
+    if (name === 'set_monitor_executor' && args.executor !== prevExecutor) triggerEndfieldWipe();
     saved?.(data);
     return true;
   } catch (error) {
@@ -2015,7 +2066,7 @@ function render(focusedTurn?: Turn, cohort = computeMultiTaskCohort(state.sessio
   // invalidate either layout or the duplicate-title/time disambiguation.
   const picker = document.getElementById('task-picker') as HTMLDetailsElement | null;
   const sideEl = document.getElementById('side-list');
-  const menusKey = (picker || sideEl) && JSON.stringify([language, new Date().toDateString(), selectedKey, state.history_session_ids,
+  const menusKey = (picker || sideEl) && JSON.stringify([language, executorFilter, new Date().toDateString(), selectedKey, state.history_session_ids,
     [...userToggledGroups], list.map(s => [rowKey(s), s.project_key, s.project, s.project_root, s.cwd,
       s.executor, s.direction, s.status, taskTitle(s), s.turns.length, s.turns[0]?.started_ms, s.turns.at(-1)?.workspace_kind,
       s.turns.length ? turnModel(s.turns[s.turns.length - 1]) : s.model, !!s.dispatch_ids?.length, waitingBadge(s)]),
@@ -3277,6 +3328,7 @@ function syncModelSettings(available: boolean): void {
   const label = preset || (enabled ? tr("自定义") : tr("跟随配置"));
   const effortLabel = toolbar.effort || tr("智能分档");
   trigger.hidden = !available;
+  trigger.dataset.executor = toolbarModelExecutor;
   trigger.classList.toggle('has-preset', !!preset);
   trigger.classList.toggle('follows-config', toolbar.policy === 'inherit_only');
   trigger.classList.toggle('has-effort', !!toolbar.effort);
@@ -3285,13 +3337,37 @@ function syncModelSettings(available: boolean): void {
   document.getElementById('model-entry-brand')!.textContent = executorLabel(toolbarModelExecutor) + ' ';
   document.getElementById('model-entry-value')!.textContent = label;
   document.getElementById('model-entry-effort')!.textContent = effortLabel;
+  const peerTrigger = document.getElementById('peer-model-settings-btn') as HTMLButtonElement | null;
+  if (peerTrigger) {
+    const peer: Executor = toolbarModelExecutor === 'codex' ? 'dsh' : 'codex';
+    const peerSettings = settingsFor(peer);
+    const showPeer = available && !!state.executors?.[peer]?.available && !!peerSettings.policy;
+    const peerEnabled = peerSettings.policy === 'allow_override';
+    const peerPreset = peerEnabled ? peerSettings.model || '' : '';
+    const peerLabel = peerPreset || (peerEnabled ? tr("自定义") : tr("跟随配置"));
+    const peerEffort = peerSettings.effort || tr("智能分档");
+    peerTrigger.hidden = !showPeer;
+    peerTrigger.dataset.executor = peer;
+    peerTrigger.classList.toggle('has-preset', !!peerPreset);
+    peerTrigger.classList.toggle('follows-config', peerSettings.policy === 'inherit_only');
+    peerTrigger.classList.toggle('has-effort', !!peerSettings.effort);
+    peerTrigger.title = tr("当前对话的 {0} 模型：{1}，思考强度：{2}", executorLabel(peer), peerLabel, peerEffort);
+    peerTrigger.setAttribute('aria-label', peerTrigger.title);
+    const peerBrand = document.getElementById('peer-model-entry-brand');
+    const peerVal = document.getElementById('peer-model-entry-value');
+    const peerEff = document.getElementById('peer-model-entry-effort');
+    if (peerBrand) peerBrand.textContent = executorLabel(peer) + ' ';
+    if (peerVal) peerVal.textContent = peerLabel;
+    if (peerEff) peerEff.textContent = peerEffort;
+  }
   if (!dialog.open) return;
   const fromChoice = dialog.dataset.pending;
   const isGlobal = dialogGlobalDefaults || !!state.new_chat_defaults;
   const valid = dialogGlobalDefaults ? !!state.executors?.[dialogModelExecutor]?.available
     : fromChoice ? fromChoice === state.pending_choice?.dispatch_id && state.executors?.[dialogModelExecutor].available
     : dialog.dataset.empty === 'true' ? emptyModelExecutors().includes(dialogModelExecutor)
-    : available && dialogModelExecutor === toolbarModelExecutor;
+    : available && (dialogModelExecutor === toolbarModelExecutor
+      || (!!state.executors?.[dialogModelExecutor]?.available && !!settingsFor(dialogModelExecutor).policy));
   if (!valid || dialog.dataset.conversation !== (state.conversation_id || '')) { dialog.close(); return; }
   const saved = settingsFor(dialogModelExecutor, dialogGlobalDefaults);
   const edit = editedModelSettings();
@@ -3546,6 +3622,11 @@ function wireModelSettings(): void {
     if (executor === 'codex' || executor === 'dsh') openSettings(executor, '', true);
   });
   trigger.onclick = () => { if (!trigger.hidden) openSettings(toolbarModelExecutor); };
+  const peerTrigger = document.getElementById('peer-model-settings-btn') as HTMLButtonElement | null;
+  if (peerTrigger) peerTrigger.onclick = () => {
+    const peer = peerTrigger.dataset.executor;
+    if (!peerTrigger.hidden && (peer === 'codex' || peer === 'dsh')) openSettings(peer);
+  };
   if (effortButton) effortButton.onclick = () => openSettings('codex', state.pending_choice?.dispatch_id);
   const dshChoice = document.getElementById('choice-dsh-settings');
   if (dshChoice) dshChoice.onclick = () => openSettings('dsh', state.pending_choice?.dispatch_id);
@@ -4482,6 +4563,19 @@ function wireControls(): void {
       render();
     };
   }
+  const execFilterBar = document.getElementById('side-exec-filter');
+  if (execFilterBar) {
+    execFilterBar.onclick = event => {
+      const btn = (event.target as Element).closest<HTMLButtonElement>('[data-exec-filter]');
+      const next = btn?.dataset.execFilter;
+      if (next !== 'all' && next !== 'codex' && next !== 'dsh') return;
+      executorFilter = next;
+      execFilterBar.querySelectorAll<HTMLButtonElement>('[data-exec-filter]').forEach(b => {
+        b.setAttribute('aria-pressed', String(b.dataset.execFilter === executorFilter));
+      });
+      render();
+    };
+  }
   const scopes = [...document.querySelectorAll<HTMLButtonElement>('[data-history-scope]')];
   const refreshScopes = scopes.map(scope => bindPicker(scope, () => tr("历史范围"), () => [
     {value:'current', label:tr("当前对话")}, {value:'all', label:tr("全部历史")},
@@ -4753,6 +4847,7 @@ async function boot(): Promise<void> {
     applyTheme(params.get('theme') === 'dark' ? 'dark' : 'light');
     setLiveBadge(true, '演示模式');
     render();
+    playEndfieldIntro();
     return;
   }
   render();
@@ -4786,7 +4881,7 @@ async function boot(): Promise<void> {
   }
 
   startPanelTimers();
-
+  playEndfieldIntro();
 }
 
 void boot();

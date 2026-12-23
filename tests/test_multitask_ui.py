@@ -399,7 +399,7 @@ async function run(){
     for (const theme of ['light','dark']) {
       if(doc().documentElement.dataset.theme!==theme) q('#theme-btn').click();
       await pause(200);
-      for(const [executor,accent] of Object.entries(theme==='light'?{codex:'#b5532f',dsh:'#2563eb'}:{codex:'#d9784f',dsh:'#4d8bff'})){
+      for(const [executor,accent] of Object.entries(theme==='light'?{codex:'#9a5b00',dsh:'#0f62cc'}:{codex:'#f5b800',dsh:'#38c4e8'})){
         const el=q('.mt-card[data-executor="'+executor+'"]'), css=panel.contentWindow.getComputedStyle(el);
         check(css.getPropertyValue('--provider').trim()===accent,route+' '+theme+' '+executor+' accent');
         check(el.offsetHeight===54 && el.scrollWidth<=el.clientWidth,'compact card geometry');
@@ -416,7 +416,7 @@ async function run(){
   const scope=q('.sidebar [data-history-scope]');
   scope.click();
   const scopeMenu=q('#side-scope-options');
-  check(scopeMenu.matches(':popover-open') && parseFloat(panel.contentWindow.getComputedStyle(scopeMenu).borderRadius)>8,'rounded history menu');
+  check(scopeMenu.matches(':popover-open') && parseFloat(panel.contentWindow.getComputedStyle(scopeMenu).borderRadius)===0,'sharp endfield history menu');
   scopeMenu.querySelector('[data-value=all]').click();
   check(qa('[data-history-scope]').every(el=>el.value==='all' && el.textContent==='全部历史'),'sync both history pickers');
   snapshot.sessions.push(foreign); snapshot.history_session_ids=[foreign.session_id]; await refresh();

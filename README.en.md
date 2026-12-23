@@ -33,30 +33,33 @@ During a task, the panel reads local state about every 0.8 seconds. When idle, i
 
 ## Customizations in This Branch (vs. Upstream)
 
-While preserving all upstream `v2.8.10` capabilities, this derivative adds 4 workflow-focused customizations:
+While preserving all upstream `v2.8.10` capabilities, this derivative adds 5 workflow- and design-focused customizations:
 
-1. **Explicit-trigger-only dispatch & slimmed rules**: Rewrote `plugin/rules/AGENTS.md` (~78% smaller always-on footprint) so Antigravity **never dispatches proactively**—only when you explicitly ask to dispatch or operate Monitor—preventing unintended dispatches and avoiding prompt pollution across projects.
-2. **Agent-handled routine questions & in-scope approvals**: Routine executor questions, technical choices, and safe in-scope approvals are evaluated and answered directly by Antigravity via `reply_to_monitor_question`; only destructive/high-risk actions, genuine requirement trade-offs, or first-dispatch executor selection are escalated to the user.
-3. **Unbound panel pending-dispatch recovery**: Fixed the issue where a newly opened chat's first dispatch showed nothing in an unbound side pane—even with **All History** turned off, an unbound panel automatically surfaces `status='pending'` dispatches so you can confirm immediately.
-4. **Custom update source**: In-panel update checks point to `NieRMHY/antigravity-codex-monitor` by default (overridable via `ANTIGRAVITY_MONITOR_UPDATE_REPO`), preventing upstream releases from overwriting local customizations.
+1. **Endfield UI Unified Dual-Executor Console**:
+   - **Unified Codex + DSH workspace**: Displays **Codex** and **DSH** model controls side-by-side in the toolbar (edit either executor's model/effort without switching the active route), adds a `[ All | CODEX | DSH ]` sidebar filter strip with `3px` semantic color rails, and keeps one cohesive visual shell instead of flipping the entire viewport background when toggling executors.
+   - **Dark Carbon & Porcelain Light modes**: Dark mode pairs a deep carbon blueprint grid (`#0c0d0f`) with elevated steel cards (`#16191e`), a right-hand slate contour field (`2px` / `6px` signal-yellow rails + `SEC-02 // CARBON` top cap), a subtle horizontal yellow horizon line, `2px` CMY top registration bars, bottom-right yellow L-brackets on reply cards, and custom dark scrollbars; Light mode pairs a porcelain paper canvas with an edge-breaking fluorescent-yellow topographic contour field. Both modes pass Chromium WCAG AA (≥ 4.5:1) contrast checks.
+   - **Restrained GPU-only mechanical motion**: Bundles `Saira` variable font and fixed-seed topographic contours completely offline; runs a one-shot ~640ms cold-boot mechanical reveal (CMY spectrum unroll, print-registered `A` monogram snap, dialogue contour curtain unfold) plus a `2px` yellow sweep on manual executor switch—zero replay during 0.8s polling and full `prefers-reduced-motion` support.
+2. **Explicit-trigger-only dispatch & slimmed rules**: Rewrote `plugin/rules/AGENTS.md` (~78% smaller always-on footprint) so Antigravity **never dispatches proactively**—only when you explicitly ask to dispatch or operate Monitor—preventing unintended dispatches and avoiding prompt pollution across projects.
+3. **Agent-handled routine questions & in-scope approvals**: Routine executor questions, technical choices, and safe in-scope approvals are evaluated and answered directly by Antigravity via `reply_to_monitor_question`; only destructive/high-risk actions, genuine requirement trade-offs, or first-dispatch executor selection are escalated to the user.
+4. **Unbound panel pending-dispatch recovery**: Fixed the issue where a newly opened chat's first dispatch showed nothing in an unbound side pane—even with **All History** turned off, an unbound panel automatically surfaces `status='pending'` dispatches so you can confirm immediately.
+5. **Custom update source**: In-panel update checks point to `NieRMHY/antigravity-codex-monitor` by default (overridable via `ANTIGRAVITY_MONITOR_UPDATE_REPO`), preventing upstream releases from overwriting local customizations.
 
 ---
 
 ## See It in Action
 
-Watch **Codex** run with its warm amber progress bar, live TypeScript diff, and test output—then switch to **DSH** in dark blue as the sticky progress bar tracks each command check before brightening on completion to reveal the summary.
+### 🌙 Endfield Dark Carbon · Unified Dual-Executor Console
+Deep carbon blueprint grid, elevated steel paper cards, side-by-side **Codex / DSH** model controls, `[ All | CODEX | DSH ]` sidebar filter, and an edge-breaking dialogue-stage contour field with horizontal signal-yellow horizon line and CMY-topped reply cards.
 
-![Animated demo of Codex and DSH live progress, sticky auto-follow, and completion summary](assets/demo.gif?v=2.6.0)
+![Endfield Dark Carbon unified console with side-by-side model controls, sidebar executor filter, and dialogue-stage edge-breaking contour field](assets/endfield-dark.png)
 
-### ☀️ Codex · Warm Light Theme
-Switch the next task's executor, adjust **Codex model / Fast speed**, or toggle **UI language** right from the toolbar while inspecting highlighted diffs and test runs.
+### ☀️ Endfield Porcelain · Light Edge-Breaking Mode
+Porcelain white paper canvas with crisp `0px` architectural corners, de-boxed open execution timeline, and an edge-breaking fluorescent-yellow topographic field behind reply cards.
 
-![Light Codex panel showing the amber progress bar, highlighted TypeScript diff, and passing test command](assets/preview-light.png?v=2.6.0)
+![Endfield Porcelain light mode with clean header and dialogue-stage edge-breaking yellow contour field](assets/endfield-light.png)
 
-### 🌙 DSH · Dark Blue Theme
-Switching to DeepSeek Harness shifts the panel into its signature blue palette with cross-provider model controls, subagent toggles, and live command checks.
-
-![Dark DSH panel showing the blue task progress bar and session verification commands](assets/preview-dark.png?v=2.6.0)
+> 💡 Upstream live interaction demo (progress bars, sticky auto-follow, and completion summary):
+> ![Animated demo of Codex and DSH live progress, sticky auto-follow, and completion summary](assets/demo.gif?v=2.6.0)
 
 ---
 
@@ -373,7 +376,7 @@ antigravity-codex-monitor/
 │   ├── skills/monitor-dispatch/SKILL.md # Bundled cross-platform delegation & follow-up skill
 │   ├── scripts/                     # Cross-platform runner & DSH helper scripts (ps1 / sh / py / mjs)
 │   └── ui/app.html                  # Precompiled single-file UI (no Node.js required for users)
-├── ui-src/                          # Frontend source (TypeScript + esbuild, i18n & offline demo)
+├── ui-src/                          # Frontend source (TypeScript + esbuild, Endfield UI endfield.css, offline Saira font & contours)
 ├── examples/
 │   └── codex-delegation-rule.md     # Optional custom global delegation rule template
 ├── assets/                          # Animated demo, light/dark v2.6 captures & architecture SVGs
