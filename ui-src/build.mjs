@@ -1014,6 +1014,7 @@ ${dshLicense}
     <header class="chat-header">
       <div class="ef-cmy-bar" aria-hidden="true"><span class="ef-cmy-cover"></span></div>
       <div class="ef-edge-wipe" id="ef-edge-wipe" aria-hidden="true"></div>
+      <button id="ef-side-toggle" class="icon-btn ef-side-toggle" type="button" aria-pressed="false" title="收起 / 展开左侧历史栏" aria-label="收起 / 展开左侧历史栏">${toolbarIcon('M3 4.5h14v11H3zM8 4.5v11')}</button>
       <div class="route-control" id="route-control" hidden>
         <span class="route-label">下一个派发任务给</span><div class="route-options" id="route-options" role="group" aria-label="选择下一个派发任务的执行器">
           <button type="button" data-route-pick="codex" aria-pressed="false"><span id="route-codex-icon" aria-hidden="true"></span>Codex</button><button type="button" data-route-pick="dsh" aria-pressed="false" title="DeepSeek Harness"><svg class="route-dsh-icon" viewBox="100 140 900 790" aria-hidden="true"><path fill="currentColor" d="${dshSilhouette}"/></svg>DSH</button>
@@ -1055,29 +1056,6 @@ ${dshLicense}
           </svg>
           <span class="follow-label"><span class="follow-long">自动</span>跟随</span>
         </button>
-        <button id="codex-quota-btn" type="button" popovertarget="codex-quota-card" aria-controls="codex-quota-card" aria-haspopup="dialog" aria-expanded="false">
-          <svg viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" aria-hidden="true"><path d="M3.5 13.5a6.5 6.5 0 1 1 11 0H3.5ZM9 10l2.6-3"/></svg>
-          <span>额度暂无</span>
-        </button>
-        <section id="codex-quota-card" popover="auto" role="dialog" aria-labelledby="codex-quota-heading">
-          <div class="quota-head">
-            <h2 id="codex-quota-heading">Codex 剩余额度</h2>
-            <button type="button" class="quota-close" popovertarget="codex-quota-card" popovertargetaction="hide" aria-label="关闭额度详情" autofocus>×</button>
-          </div>
-          <div class="quota-plan" hidden></div>
-          <div class="quota-empty">本机 Codex 日志中暂无额度记录。</div>
-          <div class="quota-window" hidden>
-            <div class="quota-window-head"><strong id="quota-primary-label">主窗口</strong><span class="quota-value"></span></div>
-            <meter min="0" max="100" aria-labelledby="quota-primary-label"></meter>
-            <div class="quota-reset"></div><time></time>
-          </div>
-          <div class="quota-window" hidden>
-            <div class="quota-window-head"><strong id="quota-secondary-label">次窗口</strong><span class="quota-value"></span></div>
-            <meter min="0" max="100" aria-labelledby="quota-secondary-label"></meter>
-            <div class="quota-reset"></div><time></time>
-          </div>
-          <div class="quota-source"><time class="quota-updated" hidden></time><span>基于本机最新 Codex 日志</span></div>
-        </section>
         <span class="update-anchor">
           <button id="check-update-btn" class="icon-btn" type="button" title="检查插件更新" hidden>检查更新</button>
           <span id="release-toast" role="status" aria-atomic="true"></span>
@@ -1397,10 +1375,35 @@ ${dshLicense}
         <div id="chat-feed" class="chat-feed"></div>
       </div>
     </div>
-    <div id="cli-footer" class="cli-footer" hidden>
-      <button class="cli-badge" id="cli-badge" type="button" aria-haspopup="dialog">
+    <div id="cli-footer" class="cli-footer">
+      <button class="cli-badge" id="cli-badge" type="button" aria-haspopup="dialog" hidden>
         <span id="cli-version"></span><strong id="cli-new"></strong>
       </button>
+      <div class="cli-footer-quota">
+        <button id="codex-quota-btn" type="button" popovertarget="codex-quota-card" aria-controls="codex-quota-card" aria-haspopup="dialog" aria-expanded="false">
+          <svg viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" aria-hidden="true"><path d="M3.5 13.5a6.5 6.5 0 1 1 11 0H3.5ZM9 10l2.6-3"/></svg>
+          <span>额度暂无</span>
+        </button>
+        <section id="codex-quota-card" popover="auto" role="dialog" aria-labelledby="codex-quota-heading">
+          <div class="quota-head">
+            <h2 id="codex-quota-heading">Codex 剩余额度</h2>
+            <button type="button" class="quota-close" popovertarget="codex-quota-card" popovertargetaction="hide" aria-label="关闭额度详情" autofocus>×</button>
+          </div>
+          <div class="quota-plan" hidden></div>
+          <div class="quota-empty">本机 Codex 日志中暂无额度记录。</div>
+          <div class="quota-window" hidden>
+            <div class="quota-window-head"><strong id="quota-primary-label">主窗口</strong><span class="quota-value"></span></div>
+            <meter min="0" max="100" aria-labelledby="quota-primary-label"></meter>
+            <div class="quota-reset"></div><time></time>
+          </div>
+          <div class="quota-window" hidden>
+            <div class="quota-window-head"><strong id="quota-secondary-label">次窗口</strong><span class="quota-value"></span></div>
+            <meter min="0" max="100" aria-labelledby="quota-secondary-label"></meter>
+            <div class="quota-reset"></div><time></time>
+          </div>
+          <div class="quota-source"><time class="quota-updated" hidden></time><span>基于本机最新 Codex 日志</span></div>
+        </section>
+      </div>
       <small id="monitor-version"></small>
     </div>
   </section>

@@ -217,13 +217,13 @@
   pointer-events: none;
 }
 
-/* Print-registered 'A' monogram + offset yellow period (pure typographic lockup) */
+/* Print-registered 'A' monogram + offset yellow period (pure typographic lockup, fits narrow sidebars cleanly) */
 .brand-title {
   font-family: var(--ef-display), var(--sans);
-  font-stretch: 108%;
-  font-size: 14px;
+  font-stretch: 102%;
+  font-size: 12.8px;
   font-weight: 800;
-  letter-spacing: 0.02em;
+  letter-spacing: 0.015em;
   text-transform: uppercase;
   display: inline-flex;
   align-items: baseline;
@@ -556,7 +556,7 @@
   opacity: 0.9;
 }
 
-/* ── Top Header: Clean paper / charcoal deck with 2px CMY Bar (no yellow clutter) ── */
+/* ── Top Header: Slim 2-Row Endfield Deck (zero duplicate rainbow bar clash with outer host theme) ── */
 .shell .chat-header {
   position: relative;
   isolation: isolate;
@@ -566,20 +566,112 @@
   -webkit-backdrop-filter: none !important;
   border-bottom: 1px solid var(--border);
   box-shadow: none !important;
-  padding: 11px 18px 10px;
+  padding: 6px 12px 6px !important;
+  display: flex !important;
+  flex-wrap: wrap !important;
+  align-items: center !important;
+  column-gap: 8px !important;
+  row-gap: 5px !important;
 }
 
-/* 2px CMY Registration Bar at top edge with GPU cover */
+/* Remove competing top CMY bar (Endfield CMY registration remains on reply cards & sidebar brand) */
 .ef-cmy-bar {
-  position: absolute;
-  top: 0;
-  left: 0;
-  right: 0;
-  height: 2px;
-  background: var(--ef-registration);
-  overflow: hidden;
-  pointer-events: none;
-  z-index: 4;
+  display: none !important;
+}
+
+/* Flatten #route-control into .chat-header flex container so Row 1 holds toggle+executor+fast+actions & Row 2 holds models */
+.shell .chat-header .route-control:not([hidden]) {
+  display: contents !important;
+}
+.shell .chat-header .route-control::after,
+.shell .chat-header .route-control > .route-label {
+  display: none !important;
+}
+.shell .chat-header #ef-side-toggle {
+  order: 0;
+  width: 26px;
+  height: 26px;
+  border: 1px solid var(--border);
+  background: var(--surface-subtle);
+  color: var(--ink-2);
+}
+.shell .chat-header #ef-side-toggle:hover {
+  border-color: var(--ink-2);
+  color: var(--ink);
+}
+.shell .chat-header #ef-side-toggle[aria-pressed="true"] {
+  background: #191919;
+  color: var(--ef-signal);
+  border-color: #191919;
+}
+[data-theme="dark"] .shell .chat-header #ef-side-toggle[aria-pressed="true"] {
+  background: var(--ef-signal);
+  color: #101010;
+  border-color: var(--ef-signal);
+}
+.shell .chat-header #route-options { order: 1; }
+.shell .chat-header #route-fast { order: 2; }
+.shell .chat-header #route-receipt { order: 3; }
+.shell .chat-header .header-controls {
+  order: 4;
+  margin-left: auto !important;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: nowrap !important;
+}
+.shell .chat-header .route-settings {
+  order: 10;
+  flex: 1 0 100%;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+}
+.shell .chat-header .route-settings #workspace-btn {
+  margin-left: auto;
+}
+.shell .chat-header #thread-meta {
+  display: none !important;
+}
+
+/* Tuck low-frequency controls into the overflow menu (⋯) so top bar stays clean */
+.shell .header-controls #check-update-btn,
+.shell .header-controls #language-btn,
+.shell .header-controls #theme-btn {
+  display: none !important;
+}
+.shell .header-controls .follow-long {
+  display: none !important;
+}
+.shell #more-wrap {
+  display: block !important;
+}
+.shell #more-menu button:not([hidden]) {
+  display: flex !important;
+}
+
+/* Manual 1-click collapsible sidebar (full-width diff/log stage + single-row header on wide panes) */
+html.ef-side-collapsed .shell {
+  grid-template-columns: 1fr !important;
+}
+html.ef-side-collapsed .shell > .sidebar {
+  display: none !important;
+}
+@media (max-width: 780px) {
+  .shell .chat-header #ef-side-toggle {
+    display: none !important;
+  }
+}
+@media (min-width: 980px) {
+  html.ef-side-collapsed .shell .chat-header .route-settings {
+    order: 3;
+    flex: 0 1 auto;
+  }
+  html.ef-side-collapsed .shell .chat-header .route-settings #workspace-btn {
+    margin-left: 0;
+  }
 }
 .ef-cmy-cover {
   position: absolute;
@@ -1427,10 +1519,35 @@ dialog[open] > .choice-head,
   background: #f2ff42 !important;
 }
 
-/* Footer */
+/* Footer with integrated compact quota telemetry pill */
 .cli-footer {
   background: var(--surface);
   border-top: 1px solid var(--border);
+  padding: 3px 10px;
+  min-height: 34px;
+  gap: 8px;
+}
+.cli-footer-quota {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 0;
+  margin-inline: auto;
+}
+.cli-footer #codex-quota-btn {
+  height: 28px;
+  padding: 0 8px;
+  font-size: 11px;
+  border-left: 2px solid var(--border);
+}
+.cli-footer #codex-quota-btn:has([data-tone]) {
+  border-left-color: var(--ef-ice);
+}
+.cli-footer #codex-quota-btn:not(:has([data-tone])) {
+  opacity: 0.65;
+}
+.cli-footer #codex-quota-btn:not(:has([data-tone])):hover {
+  opacity: 1;
 }
 
 /* ── Restrained GPU-Only Mechanical Animations (~640ms Cold Boot) ────────── */

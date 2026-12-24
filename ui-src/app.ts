@@ -1563,6 +1563,28 @@ function prefersReducedMotion(): boolean {
   return !!window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches;
 }
 
+function wireEndfieldSidebarToggle(): void {
+  const btn = document.getElementById('ef-side-toggle') as HTMLButtonElement | null;
+  if (!btn) return;
+  const key = 'ef-side-collapsed';
+  const apply = (collapsed: boolean) => {
+    document.documentElement.classList.toggle('ef-side-collapsed', collapsed);
+    btn.setAttribute('aria-pressed', collapsed ? 'true' : 'false');
+  };
+  let initial = false;
+  try {
+    initial = localStorage.getItem(key) === '1';
+  } catch { /* ignore storage errors */ }
+  apply(initial);
+  btn.addEventListener('click', () => {
+    const next = !document.documentElement.classList.contains('ef-side-collapsed');
+    apply(next);
+    try {
+      localStorage.setItem(key, next ? '1' : '0');
+    } catch { /* ignore storage errors */ }
+  });
+}
+
 function playEndfieldIntro(): void {
   if (endfieldIntroPlayed || prefersReducedMotion()) return;
   endfieldIntroPlayed = true;
@@ -1597,6 +1619,7 @@ function triggerEndfieldWipe(): void {
 
 async function submitSetting(name: string, args: Record<string, unknown>, saved?: (result: DashboardState) => void): Promise<boolean> {
   const prevExecutor = name === 'set_monitor_executor' ? state.route_executor : undefined;
+  wireEndfieldSidebarToggle();
   if (demoMode) {
     switch (name) {
       case 'set_monitor_executor':
@@ -3138,6 +3161,7 @@ async function chooseLanguage(next: Language): Promise<void> {
   const dialog = document.getElementById('language-dialog') as HTMLDialogElement;
   if (savingLanguage) return;
   if (next === language) { dialog.close(); return; }
+  wireEndfieldSidebarToggle();
   if (demoMode) {
     state.language = next;
     displayLanguage(next);
@@ -3726,7 +3750,8 @@ function wireModelSettings(): void {
     }
     input.setAttribute('aria-invalid', 'false');
     const {policy, model, effort, allow_subagents} = editedModelSettings();
-    if (demoMode) {
+    wireEndfieldSidebarToggle();
+  if (demoMode) {
       if (dialogModelExecutor === 'dsh') {
         state.dsh_model_policy = policy;
         if (policy === 'allow_override') state.default_dsh_model = model;
@@ -4713,6 +4738,7 @@ async function boot(): Promise<void> {
   wireLanguage();
   paintQuota = wireQuota();
   wireControls();
+  wireEndfieldSidebarToggle();
   if (demoMode) {
     const now = Date.now();
     const context = {

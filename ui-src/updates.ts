@@ -78,7 +78,7 @@ export function wireUpdates(call: Call) {
     if (!badge) return;
     const cli = state.cli;
     const version = localCli || cli?.current;
-    document.getElementById('cli-footer')!.hidden = !version && !cli;
+    badge.hidden = !version && !cli;
     document.getElementById('monitor-version')!.textContent = state.installed_version ? 'Monitor v' + state.installed_version : '';
     badge.disabled = checking || installing || cliBusy || !!waiting;
     const skipped = !!deferredCli && deferredCli === cliOffer();
