@@ -4398,23 +4398,19 @@ dialog[open] > .choice-head,
 }
 
 /* ============================================================================
- * Unified Host Canvas Pass-Through (Dark Mode Only)
- * Lets the parent Antigravity window's continuous orbital blueprint shine
- * directly behind Monitor's open canvas while preserving 100% of Endfield's
- * Dark Carbon cards, yellow/cyan accents, top/bottom toolbars, and the iconic
- * right-edge diagonal stripe texture field (.ef-stage-field).
- * Falls back cleanly to Antigravity's dark aux-pane fill when no host theme
- * is active.
+ * Unified Host Canvas Pass-Through with Subtle Dark Carbon Veil (Dark Mode Only)
+ * Lets a restrained ~30% hint of the parent Antigravity window's orbital
+ * blueprint shine through a calm Endfield Dark Carbon veil while preserving
+ * 100% of Monitor's cards, yellow/cyan accents, toolbars, and right-edge
+ * diagonal stripe texture field (.ef-stage-field).
  * ============================================================================ */
 html[data-theme="dark"],
 [data-theme="dark"] body,
 [data-theme="dark"] .shell,
 [data-theme="dark"] .chat-pane,
-[data-theme="dark"] .ef-dialogue-stage,
 [data-theme="dark"] .ef-dialogue-stage > .chat-scroll,
 [data-theme="dark"] .ef-dialogue-stage .chat-feed,
 [data-theme="dark"] .compact-switcher,
-[data-theme="dark"] #codex-context,
 [data-theme="dark"] #multi-task-deck {
   background: transparent !important;
   background-color: transparent !important;
@@ -4424,9 +4420,15 @@ html[data-theme="dark"] {
   color-scheme: dark !important;
 }
 
+/* Single calibrated dark-carbon veil over main dialogue canvas (~32% host backdrop hint) */
+[data-theme="dark"] .ef-dialogue-stage {
+  background: rgba(11, 13, 18, 0.68) !important;
+}
+
+[data-theme="dark"] #codex-context,
 [data-theme="dark"] .update-bar,
 [data-theme="dark"] #empty-model-actions {
-  background: rgba(14, 17, 23, 0.56) !important;
+  background: rgba(13, 16, 22, 0.78) !important;
 }
 
 /* Avoid double-grid moire over the parent window's 24px/144px blueprint grid */
@@ -4434,40 +4436,40 @@ html[data-theme="dark"] {
   display: none !important;
 }
 
-/* Keep Monitor's iconic right-edge diagonal stripe & SEC-02 CARBON field vivid over the shared canvas */
+/* Keep Monitor's iconic right-edge diagonal stripe & SEC-02 CARBON field vivid over the veiled canvas */
 [data-theme="dark"] .ef-stage-field {
   background:
-    repeating-linear-gradient(-45deg, rgba(255, 250, 0, 0.055) 0 1px, transparent 1px 12px),
-    linear-gradient(180deg, rgba(33, 38, 47, 0.72) 0%, rgba(23, 27, 34, 0.68) 55%, rgba(29, 34, 43, 0.74) 100%) !important;
+    repeating-linear-gradient(-45deg, rgba(255, 250, 0, 0.06) 0 1px, transparent 1px 12px),
+    linear-gradient(180deg, rgba(33, 38, 47, 0.78) 0%, rgba(23, 27, 34, 0.76) 55%, rgba(29, 34, 43, 0.80) 100%) !important;
 }
 [data-theme="dark"] .ef-field-cover {
-  background: rgba(14, 17, 23, 0.85) !important;
+  background: rgba(11, 13, 18, 0.88) !important;
 }
 
-/* Smoked dark carbon sidebar, header & footer: readable contrast while subtly showing continuous backdrop */
+/* Calm dark carbon sidebar, header & footer with subtle backdrop bleed-through */
 [data-theme="dark"] .shell .sidebar {
-  background: rgba(13, 16, 22, 0.54) !important;
+  background: rgba(11, 13, 18, 0.76) !important;
 }
 [data-theme="dark"] .shell .chat-header {
-  background: rgba(14, 17, 23, 0.72) !important;
+  background: rgba(13, 16, 22, 0.84) !important;
 }
 [data-theme="dark"] .cli-footer {
-  background: rgba(14, 17, 23, 0.74) !important;
+  background: rgba(13, 16, 22, 0.86) !important;
 }
 
-/* Keep cards high-contrast & legible over the transparent canvas */
+/* Keep cards high-contrast & legible over the veiled canvas */
 [data-theme="dark"] .bubble-dispatch,
 [data-theme="dark"] .bubble-right,
 [data-theme="dark"] .bubble-left,
 [data-theme="dark"] .mt-card,
 [data-theme="dark"] .shell .trace-drawer.is-running,
 [data-theme="dark"] .shell .trace-body > .step > .step-box[open] {
-  background: rgba(22, 25, 30, 0.86) !important;
+  background: rgba(20, 23, 29, 0.90) !important;
 }
 [data-theme="dark"] .shell .trace-summary[data-complete],
 [data-theme="dark"] .shell .trace-body,
 [data-theme="dark"] .shell .trace-body > .step > .step-box:not([open]) {
-  background: rgba(14, 17, 23, 0.62) !important;
+  background: rgba(14, 17, 23, 0.76) !important;
 }
 [data-theme="dark"] ::-webkit-scrollbar-track {
   background: transparent;
