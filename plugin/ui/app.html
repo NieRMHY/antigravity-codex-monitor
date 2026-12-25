@@ -4397,6 +4397,67 @@ dialog[open] > .choice-head,
   .ef-field-cover { transform: translateY(100%) !important; }
 }
 
+/* ============================================================================
+ * Unified Host Canvas Pass-Through (Dark Mode Only)
+ * Lets the parent Antigravity window's continuous orbital blueprint shine
+ * directly behind Monitor's open canvas while preserving 100% of Endfield's
+ * Dark Carbon cards, yellow/cyan accents, top/bottom toolbars, and the iconic
+ * right-edge diagonal stripe texture field (.ef-stage-field).
+ * Falls back cleanly to Antigravity's dark aux-pane fill when no host theme
+ * is active.
+ * ============================================================================ */
+html[data-theme="dark"],
+[data-theme="dark"] body,
+[data-theme="dark"] .shell,
+[data-theme="dark"] .chat-pane,
+[data-theme="dark"] .ef-dialogue-stage,
+[data-theme="dark"] #codex-context,
+[data-theme="dark"] #multi-task-deck {
+  background: transparent !important;
+  background-color: transparent !important;
+}
+
+/* Avoid double-grid moire over the parent window's 24px/144px blueprint grid */
+[data-theme="dark"] .ef-dialogue-stage::before {
+  display: none !important;
+}
+
+/* Keep Monitor's iconic right-edge diagonal stripe & SEC-02 CARBON field vivid over the shared canvas */
+[data-theme="dark"] .ef-stage-field {
+  background:
+    repeating-linear-gradient(-45deg, rgba(255, 250, 0, 0.055) 0 1px, transparent 1px 12px),
+    linear-gradient(180deg, rgba(33, 38, 47, 0.74) 0%, rgba(23, 27, 34, 0.72) 55%, rgba(29, 34, 43, 0.76) 100%) !important;
+}
+
+/* Smoked dark carbon sidebar, header & footer: readable contrast while subtly showing continuous backdrop */
+[data-theme="dark"] .shell .sidebar {
+  background: rgba(13, 16, 22, 0.54) !important;
+}
+[data-theme="dark"] .shell .chat-header {
+  background: rgba(14, 17, 23, 0.72) !important;
+}
+[data-theme="dark"] .cli-footer {
+  background: rgba(14, 17, 23, 0.74) !important;
+}
+
+/* Keep cards high-contrast & legible over the transparent canvas */
+[data-theme="dark"] .bubble-dispatch,
+[data-theme="dark"] .bubble-right,
+[data-theme="dark"] .bubble-left,
+[data-theme="dark"] .mt-card,
+[data-theme="dark"] .shell .trace-drawer.is-running,
+[data-theme="dark"] .shell .trace-body > .step > .step-box[open] {
+  background: rgba(22, 25, 30, 0.86) !important;
+}
+[data-theme="dark"] .shell .trace-summary[data-complete],
+[data-theme="dark"] .shell .trace-body,
+[data-theme="dark"] .shell .trace-body > .step > .step-box:not([open]) {
+  background: rgba(14, 17, 23, 0.62) !important;
+}
+[data-theme="dark"] ::-webkit-scrollbar-track {
+  background: transparent;
+}
+
 </style>
 </head>
 <body>
