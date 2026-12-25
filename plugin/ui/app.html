@@ -4411,10 +4411,22 @@ html[data-theme="dark"],
 [data-theme="dark"] .shell,
 [data-theme="dark"] .chat-pane,
 [data-theme="dark"] .ef-dialogue-stage,
+[data-theme="dark"] .ef-dialogue-stage > .chat-scroll,
+[data-theme="dark"] .ef-dialogue-stage .chat-feed,
+[data-theme="dark"] .compact-switcher,
 [data-theme="dark"] #codex-context,
 [data-theme="dark"] #multi-task-deck {
   background: transparent !important;
   background-color: transparent !important;
+}
+
+html[data-theme="dark"] {
+  color-scheme: dark !important;
+}
+
+[data-theme="dark"] .update-bar,
+[data-theme="dark"] #empty-model-actions {
+  background: rgba(14, 17, 23, 0.56) !important;
 }
 
 /* Avoid double-grid moire over the parent window's 24px/144px blueprint grid */
@@ -4426,7 +4438,10 @@ html[data-theme="dark"],
 [data-theme="dark"] .ef-stage-field {
   background:
     repeating-linear-gradient(-45deg, rgba(255, 250, 0, 0.055) 0 1px, transparent 1px 12px),
-    linear-gradient(180deg, rgba(33, 38, 47, 0.74) 0%, rgba(23, 27, 34, 0.72) 55%, rgba(29, 34, 43, 0.76) 100%) !important;
+    linear-gradient(180deg, rgba(33, 38, 47, 0.72) 0%, rgba(23, 27, 34, 0.68) 55%, rgba(29, 34, 43, 0.74) 100%) !important;
+}
+[data-theme="dark"] .ef-field-cover {
+  background: rgba(14, 17, 23, 0.85) !important;
 }
 
 /* Smoked dark carbon sidebar, header & footer: readable contrast while subtly showing continuous backdrop */
