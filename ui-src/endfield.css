@@ -1628,20 +1628,27 @@ dialog[open] > .choice-head,
 }
 
 /* ============================================================================
- * Unified Host Canvas Pass-Through with Subtle Dark Carbon Veil (Dark Mode Only)
- * Lets a restrained ~30% hint of the parent Antigravity window's orbital
- * blueprint shine through a calm Endfield Dark Carbon veil while preserving
- * 100% of Monitor's cards, yellow/cyan accents, toolbars, and right-edge
- * diagonal stripe texture field (.ef-stage-field).
+ * Unified Host Canvas Pass-Through & Symmetric Framed Glass (Dark & Light)
+ * Gives Monitor a clean symmetric 4-corner translucent frame matching the host
+ * right pane, eliminates mid-header transparent gaps (#multi-task-deck), and
+ * uses translucent reply cards (~66% dark / ~74% light) so Monitor's iconic
+ * right-edge contour/stripe field (.ef-stage-field) and a subtle hint of the
+ * continuous Lone Trail host backdrop shine softly through.
  * ============================================================================ */
 html[data-theme="dark"],
 [data-theme="dark"] body,
 [data-theme="dark"] .shell,
-[data-theme="dark"] .chat-pane,
+[data-theme="dark"] .ef-dialogue-stage,
 [data-theme="dark"] .ef-dialogue-stage > .chat-scroll,
 [data-theme="dark"] .ef-dialogue-stage .chat-feed,
 [data-theme="dark"] .compact-switcher,
-[data-theme="dark"] #multi-task-deck {
+html[data-theme="light"],
+[data-theme="light"] body,
+[data-theme="light"] .shell,
+[data-theme="light"] .ef-dialogue-stage,
+[data-theme="light"] .ef-dialogue-stage > .chat-scroll,
+[data-theme="light"] .ef-dialogue-stage .chat-feed,
+[data-theme="light"] .compact-switcher {
   background: transparent !important;
   background-color: transparent !important;
 }
@@ -1649,58 +1656,130 @@ html[data-theme="dark"],
 html[data-theme="dark"] {
   color-scheme: dark !important;
 }
-
-/* Single calibrated dark-carbon veil over main dialogue canvas (~32% host backdrop hint) */
-[data-theme="dark"] .ef-dialogue-stage {
-  background: rgba(11, 13, 18, 0.68) !important;
+html[data-theme="light"] {
+  color-scheme: light !important;
 }
 
+/* Symmetric 4-corner frame & subtle translucent border transition around Monitor */
+[data-theme="dark"] .shell {
+  border-radius: 10px !important;
+  overflow: hidden !important;
+  border: 1px solid rgba(126, 197, 186, 0.28) !important;
+  box-shadow: inset 0 1px 0 rgba(244, 242, 234, 0.08), inset 1px 0 0 rgba(126, 197, 186, 0.14) !important;
+}
+[data-theme="light"] .shell {
+  border-radius: 10px !important;
+  overflow: hidden !important;
+  border: 1px solid rgba(42, 120, 110, 0.26) !important;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.65) !important;
+}
+
+/* Single continuous veil on .chat-pane (zero transparent gap on #multi-task-deck) */
+[data-theme="dark"] .chat-pane {
+  background: rgba(11, 14, 20, 0.56) !important;
+}
+[data-theme="light"] .chat-pane {
+  background: rgba(243, 241, 232, 0.72) !important;
+}
+
+/* Seamless header / context / multi-task deck / footer tints over .chat-pane */
 [data-theme="dark"] #codex-context,
+[data-theme="dark"] #multi-task-deck,
 [data-theme="dark"] .update-bar,
 [data-theme="dark"] #empty-model-actions {
-  background: rgba(13, 16, 22, 0.78) !important;
+  background: rgba(13, 17, 25, 0.34) !important;
+  border-bottom-color: rgba(126, 197, 186, 0.18) !important;
+}
+[data-theme="light"] #codex-context,
+[data-theme="light"] #multi-task-deck,
+[data-theme="light"] .update-bar,
+[data-theme="light"] #empty-model-actions {
+  background: rgba(235, 232, 221, 0.42) !important;
+  border-bottom-color: rgba(42, 120, 110, 0.18) !important;
 }
 
 /* Avoid double-grid moire over the parent window's 24px/144px blueprint grid */
-[data-theme="dark"] .ef-dialogue-stage::before {
+[data-theme="dark"] .ef-dialogue-stage::before,
+[data-theme="light"] .ef-dialogue-stage::before {
   display: none !important;
 }
 
-/* Keep Monitor's iconic right-edge diagonal stripe & SEC-02 CARBON field vivid over the veiled canvas */
+/* Keep Monitor's iconic right-edge diagonal stripe & SEC-02 CARBON field vivid so lines show behind translucent cards */
 [data-theme="dark"] .ef-stage-field {
   background:
-    repeating-linear-gradient(-45deg, rgba(255, 250, 0, 0.06) 0 1px, transparent 1px 12px),
-    linear-gradient(180deg, rgba(33, 38, 47, 0.78) 0%, rgba(23, 27, 34, 0.76) 55%, rgba(29, 34, 43, 0.80) 100%) !important;
+    repeating-linear-gradient(-45deg, rgba(255, 250, 0, 0.085) 0 1px, transparent 1px 12px),
+    linear-gradient(180deg, rgba(31, 37, 48, 0.56) 0%, rgba(20, 24, 33, 0.52) 55%, rgba(26, 32, 42, 0.58) 100%) !important;
+}
+[data-theme="light"] .ef-stage-field {
+  background: rgba(255, 250, 0, 0.76) !important;
 }
 [data-theme="dark"] .ef-field-cover {
-  background: rgba(11, 13, 18, 0.88) !important;
+  background: rgba(11, 14, 20, 0.86) !important;
+}
+[data-theme="light"] .ef-field-cover {
+  background: rgba(243, 241, 232, 0.86) !important;
 }
 
-/* Calm dark carbon sidebar, header & footer with subtle backdrop bleed-through */
+/* Refined slate-carbon sidebar with soft border transition (not stark dead black) */
 [data-theme="dark"] .shell .sidebar {
-  background: rgba(11, 13, 18, 0.76) !important;
+  background: linear-gradient(180deg, rgba(16, 23, 33, 0.72) 0%, rgba(12, 16, 24, 0.70) 58%, rgba(17, 18, 25, 0.72) 100%) !important;
+  border-right: 1px solid rgba(126, 197, 186, 0.22) !important;
+}
+[data-theme="light"] .shell .sidebar {
+  background: linear-gradient(180deg, rgba(226, 234, 230, 0.80) 0%, rgba(238, 235, 224, 0.78) 100%) !important;
+  border-right: 1px solid rgba(42, 120, 110, 0.22) !important;
 }
 [data-theme="dark"] .shell .chat-header {
-  background: rgba(13, 16, 22, 0.84) !important;
+  background: rgba(12, 16, 23, 0.56) !important;
+}
+[data-theme="light"] .shell .chat-header {
+  background: rgba(246, 244, 236, 0.64) !important;
 }
 [data-theme="dark"] .cli-footer {
-  background: rgba(13, 16, 22, 0.86) !important;
+  background: rgba(12, 16, 23, 0.60) !important;
+}
+[data-theme="light"] .cli-footer {
+  background: rgba(246, 244, 236, 0.68) !important;
 }
 
-/* Keep cards high-contrast & legible over the veiled canvas */
+/* Translucent reply bubbles & cards: crisp readable text while revealing .ef-stage-field lines + faint main backdrop */
 [data-theme="dark"] .bubble-dispatch,
 [data-theme="dark"] .bubble-right,
 [data-theme="dark"] .bubble-left,
 [data-theme="dark"] .mt-card,
 [data-theme="dark"] .shell .trace-drawer.is-running,
 [data-theme="dark"] .shell .trace-body > .step > .step-box[open] {
-  background: rgba(20, 23, 29, 0.90) !important;
+  background: rgba(17, 21, 28, 0.66) !important;
+  border-color: rgba(126, 197, 186, 0.22) !important;
+}
+[data-theme="dark"] .bubble-left pre,
+[data-theme="dark"] .bubble-right pre,
+[data-theme="dark"] .bubble-dispatch pre,
+[data-theme="dark"] .touched-chip {
+  background: rgba(10, 13, 19, 0.62) !important;
 }
 [data-theme="dark"] .shell .trace-summary[data-complete],
 [data-theme="dark"] .shell .trace-body,
 [data-theme="dark"] .shell .trace-body > .step > .step-box:not([open]) {
-  background: rgba(14, 17, 23, 0.76) !important;
+  background: rgba(13, 17, 24, 0.48) !important;
 }
-[data-theme="dark"] ::-webkit-scrollbar-track {
+
+[data-theme="light"] .bubble-dispatch,
+[data-theme="light"] .bubble-right,
+[data-theme="light"] .bubble-left,
+[data-theme="light"] .mt-card,
+[data-theme="light"] .shell .trace-drawer.is-running,
+[data-theme="light"] .shell .trace-body > .step > .step-box[open] {
+  background: rgba(252, 251, 247, 0.74) !important;
+  border-color: rgba(42, 120, 110, 0.22) !important;
+}
+[data-theme="light"] .shell .trace-summary[data-complete],
+[data-theme="light"] .shell .trace-body,
+[data-theme="light"] .shell .trace-body > .step > .step-box:not([open]) {
+  background: rgba(243, 241, 232, 0.56) !important;
+}
+
+[data-theme="dark"] ::-webkit-scrollbar-track,
+[data-theme="light"] ::-webkit-scrollbar-track {
   background: transparent;
 }

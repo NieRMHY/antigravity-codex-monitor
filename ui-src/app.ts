@@ -4636,8 +4636,31 @@ function wireControls(): void {
       if (!demoMode) {
         try { localStorage.setItem('ag_cx_theme', next); } catch { /* optional */ }
       }
+      // Notify linked host theme plugin (e.g. ad-astra-static) for two-way polarity sync
+      try { window.parent?.postMessage({ type: 'ad-astra-theme-request', theme: next }, '*'); } catch { /* optional */ }
+      try {
+        if (window.top && window.top !== window.parent) {
+          window.top.postMessage({ type: 'ad-astra-theme-request', theme: next }, '*');
+        }
+      } catch { /* optional */ }
     };
   }
+  window.addEventListener('message', (ev) => {
+    const d = ev.data;
+    if (d && d.type === 'ad-astra-theme' && (d.theme === 'dark' || d.theme === 'light')) {
+      userPinnedTheme = null;
+      applyTheme(d.theme);
+      if (!demoMode) {
+        try { localStorage.removeItem('ag_cx_theme'); } catch { /* optional */ }
+      }
+    }
+  });
+  try { window.parent?.postMessage({ type: 'ad-astra-theme-query' }, '*'); } catch { /* optional */ }
+  try {
+    if (window.top && window.top !== window.parent) {
+      window.top.postMessage({ type: 'ad-astra-theme-query' }, '*');
+    }
+  } catch { /* optional */ }
 }
 
 function bindHost(host: App): void {
