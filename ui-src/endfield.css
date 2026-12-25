@@ -1742,21 +1742,40 @@ html[data-theme="light"] {
   background: rgba(246, 244, 236, 0.68) !important;
 }
 
-/* Translucent reply bubbles & cards: crisp readable text while revealing .ef-stage-field lines + faint main backdrop */
+/* Translucent reply cards & bubbles: crisp readable text while revealing .ef-stage-field lines + faint main backdrop */
+[data-theme="dark"] .shell .round-pair .reply-card,
+[data-theme="dark"] .shell .round-pair .reply-right {
+  background-color: transparent !important;
+  background-image:
+    var(--ef-registration),
+    linear-gradient(rgba(17, 21, 28, 0.64), rgba(17, 21, 28, 0.64)) !important;
+  border-color: rgba(126, 197, 186, 0.24) !important;
+  border-left-color: var(--provider) !important;
+  box-shadow: 0 0 0 1px rgba(126, 197, 186, 0.18), 0 10px 26px rgba(0, 0, 0, 0.46) !important;
+}
 [data-theme="dark"] .bubble-dispatch,
 [data-theme="dark"] .bubble-right,
 [data-theme="dark"] .bubble-left,
+[data-theme="dark"] .question-card,
+[data-theme="dark"] .reply-compose,
 [data-theme="dark"] .mt-card,
 [data-theme="dark"] .shell .trace-drawer.is-running,
 [data-theme="dark"] .shell .trace-body > .step > .step-box[open] {
-  background: rgba(17, 21, 28, 0.66) !important;
+  background: rgba(17, 21, 28, 0.64) !important;
   border-color: rgba(126, 197, 186, 0.22) !important;
 }
+[data-theme="dark"] .shell .round-pair .reply-card pre,
+[data-theme="dark"] .shell .round-pair .reply-right pre,
 [data-theme="dark"] .bubble-left pre,
 [data-theme="dark"] .bubble-right pre,
-[data-theme="dark"] .bubble-dispatch pre,
+[data-theme="dark"] .bubble-dispatch pre {
+  background: rgba(10, 14, 20, 0.56) !important;
+  border-color: rgba(126, 197, 186, 0.18) !important;
+}
+[data-theme="dark"] .shell .round-pair .reply-card .rich-body :not(pre) > code,
 [data-theme="dark"] .touched-chip {
-  background: rgba(10, 13, 19, 0.62) !important;
+  background: rgba(24, 30, 40, 0.58) !important;
+  border-color: rgba(126, 197, 186, 0.20) !important;
 }
 [data-theme="dark"] .shell .trace-summary[data-complete],
 [data-theme="dark"] .shell .trace-body,
@@ -1764,9 +1783,20 @@ html[data-theme="light"] {
   background: rgba(13, 17, 24, 0.48) !important;
 }
 
+[data-theme="light"] .shell .round-pair .reply-card,
+[data-theme="light"] .shell .round-pair .reply-right {
+  background-color: transparent !important;
+  background-image:
+    var(--ef-registration),
+    linear-gradient(rgba(252, 251, 247, 0.72), rgba(252, 251, 247, 0.72)) !important;
+  border-color: rgba(42, 120, 110, 0.22) !important;
+  border-left-color: var(--provider) !important;
+}
 [data-theme="light"] .bubble-dispatch,
 [data-theme="light"] .bubble-right,
 [data-theme="light"] .bubble-left,
+[data-theme="light"] .question-card,
+[data-theme="light"] .reply-compose,
 [data-theme="light"] .mt-card,
 [data-theme="light"] .shell .trace-drawer.is-running,
 [data-theme="light"] .shell .trace-body > .step > .step-box[open] {
