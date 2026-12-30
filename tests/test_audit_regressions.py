@@ -65,6 +65,23 @@ class AuditedDispatches(unittest.TestCase):
         self.finish(receipt["child_dispatch_id"], "completed", session_id="native-first", workdir=str(self.cwd))
         self.assertIsNotNone(self.submit(qid="two", rid="r2")["delivered_ms"])
 
+    def test_user_stop_does_not_forward_queued_answers_to_another_child(self):
+        self.active()
+        self.ask(qid="one")
+        self.ask(qid="two")
+        self.finish("first", "completed")
+        one = self.submit(qid="one", rid="r1")
+        self.assertEqual(self.submit(qid="two", rid="r2")["delivery_state"], "accepted")
+        did = one["child_dispatch_id"]
+        with routing.connection(True) as db:
+            db.execute("UPDATE jobs SET cancel_requested=1 WHERE id=?",(did,))
+        self.finish(did,"aborted",session_id="native-first",workdir=str(self.cwd))
+        self.assertEqual(len(self.launches),1)
+        with routing.connection() as db:
+            self.assertFalse(db.execute("SELECT 1 FROM queued_answers").fetchone())
+            self.assertEqual(db.execute("SELECT state FROM question_replies WHERE reply_id='r2'").fetchone()[0],"failed")
+            self.assertFalse(db.execute("SELECT 1 FROM questions WHERE state='open'").fetchone())
+
     def test_early_abort_reopens_form_and_releases_native_head(self):
         self.active()
         self.ask()

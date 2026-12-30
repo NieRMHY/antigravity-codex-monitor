@@ -1,6 +1,7 @@
 """Relate pre-router Codex runs to the Antigravity conversation that launched them."""
 import json
 import re
+import threading
 from datetime import datetime
 from functools import lru_cache
 from typing import NamedTuple
@@ -35,14 +36,16 @@ def _argument(command, flag):
     return next((part for part in match.groups() if part), "") if match else ""
 
 
-@lru_cache(maxsize=192)
+# Only launch identities are retained, never the transcript text. Keep both
+# transcript variants for large histories without cycling on every scan.
+@lru_cache(maxsize=4096)
 def _read(path, stamp):
     launches, sessions = {}, {}
     conversation = path.parents[2].name
     try:
-        with path.open(encoding="utf-8") as stream:
+        with path.open("rb") as stream:
             for line in stream:
-                if "run-codex." not in line and "CODEX-WORKER RESULT" not in line:
+                if b"run-codex." not in line and b"CODEX-WORKER RESULT" not in line:
                     continue
                 try:
                     rec = json.loads(line)
@@ -84,12 +87,18 @@ def _read(path, stamp):
                  for did, (ts, model, effort) in launches.items())
 
 
+_read_locks = [threading.Lock() for _ in range(32)]
+
+
 def conversation_launches(conversation):
     launches = {}
     for path in transcript_paths(conversation):
         stamp = signature(path)
         if stamp:
-            for item in _read(path, stamp):
+            # Coalesce concurrent misses without serializing unrelated chats.
+            with _read_locks[hash(path) % len(_read_locks)]:
+                items = _read(path, stamp)
+            for item in items:
                 if item.dispatch not in launches or (item.session and not launches[item.dispatch].session):
                     launches[item.dispatch] = item
     return tuple(launches.values())

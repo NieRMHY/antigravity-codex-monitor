@@ -31,6 +31,67 @@ class InstallerRegressions(unittest.TestCase):
         self.addCleanup(env.stop)
         self.args = argparse.Namespace(target_dir=self.target, python=None, force=True, update_from=None)
 
+    def test_personal_rules_last_change_and_deletion_win(self):
+        local = self.target / "rules/AGENTS.local.md"
+        local.parent.mkdir()
+        local.write_bytes(b"")
+        updated = "\ufeff---\r\ntrigger: always_on\r\n---\r\n只在点名时".encode()
+        verify = install.validate_runtime
+        def modify(staged):
+            verify(staged)
+            if staged == install.ROOT / "plugin":
+                return
+            self.assertFalse((staged / "rules/AGENTS.local.md").exists())
+            local.write_bytes(updated)
+        def remove(staged):
+            verify(staged)
+            if staged != install.ROOT / "plugin":
+                local.unlink()
+        info = {"python": {"path": sys.executable}, "standalone_skill_conflict": False}
+        with patch.object(install, "doctor", return_value=info):
+            with patch.object(install, "validate_runtime", side_effect=modify):
+                install.install(self.args)
+            self.assertEqual(local.read_bytes(), updated)
+            with patch.object(install, "validate_runtime", side_effect=remove):
+                install.install(self.args)
+            self.assertFalse(local.exists())
+
+    def test_locked_personal_rules_ignore_inventory_and_incoming_file(self):
+        local = self.target / "rules/AGENTS.local.md"
+        local.parent.mkdir()
+        local.write_bytes(b"")
+        policy = self.target / install.install_recovery.ON_DEMAND
+        policy.write_bytes(b"local policy")
+        (self.target / install.PACKAGE_FILES).write_text(json.dumps(install.install_recovery.LOCAL_RULES))
+        stage = self.base / "candidate"
+        (stage / "rules").mkdir(parents=True)
+        (stage / "rules/AGENTS.md").write_text("current")
+        (stage / "rules/AGENTS.local.md").write_text("foreign")
+        (stage / install.install_recovery.ON_DEMAND).write_text("foreign policy")
+        install.replace_locked_install(stage, self.target)
+        self.assertEqual(local.read_bytes(), b"")
+        self.assertEqual(policy.read_bytes(), b"local policy")
+        self.assertEqual((local.parent / "AGENTS.md").read_text(), "current")
+        local.unlink()
+        local.mkdir()
+        with self.assertRaises(ValueError):
+            install.install_recovery.personal_rule(self.target)
+
+    def test_personal_rules_never_follow_links(self):
+        local = self.target / "rules/AGENTS.local.md"
+        local.parent.mkdir()
+        try:
+            local.symlink_to(self.manifest)
+        except OSError:
+            self.skipTest("symbolic links unavailable")
+        with self.assertRaises(ValueError):
+            install.install_recovery.personal_rule(self.target)
+        local.unlink()
+        local.parent.rmdir()
+        local.parent.symlink_to(self.history, target_is_directory=True)
+        with self.assertRaises(ValueError):
+            install.install_recovery.personal_rule(self.target)
+
     def test_upgrade_configures_only_monitor_sidecar_and_preserves_explicit_choices(self):
         target = self.base / "config/plugins" / install.PLUGIN_NAME
         target.mkdir(parents=True)
@@ -72,6 +133,15 @@ class InstallerRegressions(unittest.TestCase):
             self.assertEqual(set(saved["mcpServers"]), {name, "extra"})
             self.assertEqual(saved["mcpServers"]["extra"], unrelated)
             entry = saved["mcpServers"][name]
+            self.assertEqual(set(entry["tools"]), {
+                "open_codex_monitor", "open_codex_monitor_batch", "continue_monitor_dispatch", "get_dispatch_status",
+                "set_monitor_executor", "reply_to_monitor_question", "steer_monitor_dispatch",
+                "cancel_monitor_dispatch", "notify_conversation",
+                "list_codex_models", "list_dsh_models", "list_dsh_workspaces", "manage_dsh_workspace",
+                "list_codex_sessions", "list_dsh_sessions", "read_session", "respond_to_dsh_delegation",
+            })
+            self.assertEqual({n for n, c in entry["tools"].items() if c["eager"]},
+                             {"open_codex_monitor", "continue_monitor_dispatch"})
             self.assertEqual(entry["env"], original["env"])
             self.assertEqual(entry["timeout"], 82)
             self.assertEqual(entry["args"], original["args"])
@@ -83,6 +153,48 @@ class InstallerRegressions(unittest.TestCase):
             config.write_text(json.dumps(preview))
             install.install(self.args)
             self.assertEqual(json.loads(config.read_bytes()), saved)
+
+    def test_native_tools_respect_explicit_loading_and_background_preferences(self):
+        entry = {"tools": {"open_codex_monitor": {"eager": False},
+                           "get_dispatch_status": {"background": "off"},
+                           "some_other_tool": {"eager": False}}}
+        install.configure_direct_tools(entry)
+        install.configure_direct_tools(entry)
+        self.assertEqual(entry["tools"]["open_codex_monitor"], {"eager": False})
+        self.assertEqual(entry["tools"]["get_dispatch_status"], {"background": "off", "eager": False})
+        self.assertEqual(entry["tools"]["some_other_tool"], {"eager": False})
+        self.assertNotIn("approve_dsh_action", entry["tools"])
+
+    def test_dispatch_policy_survives_reinstall_without_editing_personal_rules(self):
+        info = {"python": {"path": sys.executable}, "standalone_skill_conflict": False}
+        def run(code):
+            subprocess.run([sys.executable, "-B", "-c", "import routing; " + code],
+                           cwd=self.target, check=True, env=dict(os.environ, PYTHONPATH=""))
+        with patch.object(install, "doctor", return_value=info):
+            install.install(self.args)
+            policy = self.target / install.install_recovery.ON_DEMAND
+            local = self.target / install.install_recovery.PERSONAL
+            original = "\ufeff---\r\ntrigger: always_on\r\n---\r\n我的个人规则。".encode()
+            run("assert routing.dispatch_policy() == 'proactive'")
+            self.assertFalse(policy.exists() or local.exists())
+            local.write_bytes(original)
+            run("routing.save_global_defaults(dispatch_policy='on-demand', default_executor='dsh')")
+            self.assertEqual(local.read_bytes(), original)
+            content = policy.read_bytes()
+            self.assertTrue(content.startswith(b"---\ntrigger: always_on\n---\n"))
+            self.assertIn(b"Codex or DSH", content)
+            install.install(self.args)
+            self.assertEqual(policy.read_bytes(), content)
+            inventory = json.loads((self.target / install.PACKAGE_FILES).read_bytes())
+            self.assertTrue(set(install.install_recovery.LOCAL_RULES).isdisjoint(inventory))
+            run("assert routing.dispatch_policy() == 'on-demand'; routing.save_global_defaults(codex_speed='fast')")
+            self.assertEqual(policy.read_bytes(), content)
+            run("routing.save_global_defaults(dispatch_policy='proactive')")
+            self.assertFalse(policy.exists())
+            self.assertEqual(local.read_bytes(), original)
+            install.install(self.args)
+            run("assert routing.dispatch_policy() == 'proactive'")
+            self.assertEqual(local.read_bytes(), original)
 
     def test_transport_survives_package_replacement_and_process_restart(self):
         info = {"python": {"path": sys.executable}, "standalone_skill_conflict": False}

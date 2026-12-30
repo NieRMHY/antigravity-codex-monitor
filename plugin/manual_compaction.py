@@ -71,7 +71,7 @@ def request(conversation_id, dispatch_id, session_id, turn_id, action):
 
 
 def take_queued(db, did, attempt, trace):
-    row = db.execute("SELECT context_action,status FROM jobs WHERE id=? AND attempt_id IS ?", (did, attempt)).fetchone()
+    row = db.execute("SELECT context_action,status,cancel_requested FROM jobs WHERE id=? AND attempt_id IS ?", (did, attempt)).fetchone()
     if not row or not row["context_action"]:
         return None
     item = json.loads(row["context_action"])
@@ -81,7 +81,7 @@ def take_queued(db, did, attempt, trace):
     # launch work from an interrupted, failed or superseded attempt.
     sid = trace.get("session_id")
     head = routing.native_session_head(db, "codex", sid)
-    if (row["status"] != "completed" or not head or head["id"] != did
+    if (row["cancel_requested"] or row["status"] != "completed" or not head or head["id"] != did
             or (trace.get("codex_context") or {}).get("compactions", 0) > item["count"]):
         _store(db, did, None)
         return None

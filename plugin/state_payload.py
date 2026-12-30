@@ -99,6 +99,36 @@ def _bound_questions(state, max_bytes):
                     question["questions"] = [{"question": str(summary)[:320] + "…"}]
 
 
+def _reserve_activity(session):
+    """Keep a small independent tail even when one event alone exceeds the page budget."""
+    if session.get("status") != "running" or not session.get("turns"):
+        return
+    turn = session["turns"][-1]
+    def clip(text, limit=520):
+        return str(text or "").encode("utf8", "replace")[:limit].decode("utf8", "ignore")
+    external = turn.get("dsh_external")
+    if external:
+        last = external[-1]
+        turn["activity_preview"] = dict(kind="external", status=last.get("status"),
+                                        text=clip(last.get("reply")), scheduled=bool(last.get("scheduled")))
+        return
+    for event in reversed(turn.get("events", ())):
+        kind = event.get("kind")
+        if kind == "command":
+            preview = dict(kind=kind, cmd=clip(event.get("cmd")), phase=event.get("phase"),
+                           exit_code=event.get("exit_code"))
+        elif kind == "file_change" and event.get("changes"):
+            first = event["changes"][0]
+            preview = dict(kind=kind, count=len(event["changes"]), changes=[dict(
+                kind=first.get("kind"), path=clip(first.get("path"), 260), move_path=clip(first.get("move_path"), 260))])
+        elif kind == "commentary" and (line := str(event.get("text") or "").strip()):
+            preview = dict(kind=kind, text=clip(line))
+        else:
+            continue
+        turn["activity_preview"] = preview
+        return
+
+
 def _fit_state(state, max_bytes, session_id="", dispatch_id=""):
     _bound_questions(state, max_bytes)
     if state.get("codex_quota") is None:
@@ -111,8 +141,20 @@ def _fit_state(state, max_bytes, session_id="", dispatch_id=""):
     if size <= max_bytes:
         return state
 
+    # Title hints are disposable. Keep the complete chat IDs and action
+    # tokens even when a large project exhausts the state byte budget.
+    for key in ("chat_titles", "history_projects"):
+        if key not in state or (state[key] and _payload_size(state[key]) <= max_bytes // 8):
+            continue
+        state.pop(key)
+        if _payload_size(state) <= max_bytes:
+            return state
     sessions = state.get("sessions", [])
     minimum = _payload_size({**state, "sessions": []})
+    if minimum > max_bytes:
+        state.pop("chat_titles", None)
+        state.pop("history_projects", None)
+        minimum = _payload_size({**state, "sessions": []})
     if minimum > max_bytes:
         raise ValueError("Dashboard payload exceeds its byte budget")
     for sess in sessions:
@@ -130,6 +172,7 @@ def _fit_state(state, max_bytes, session_id="", dispatch_id=""):
     # Reserve room for every card before distributing log pages among them.
     details = []
     for session in sessions:
+        _reserve_activity(session)
         turns = session.get("turns", [])
         for record in [session, *turns]:
             for key in ("model", "model_display"):
@@ -142,7 +185,8 @@ def _fit_state(state, max_bytes, session_id="", dispatch_id=""):
             observed = turn.get("dsh_observed")
             if observed:
                 reply = observed.get("reply", "")
-                turn["dsh_observed"] = dict(status=observed.get("status"), reply=reply[:4000] + ("…" if len(reply) > 4000 else ""))
+                turn["dsh_observed"] = dict(observed, prompt="", reply=reply[:4000],
+                                             truncated=bool(observed.get("truncated") or len(reply) > 4000))
             for field, marker in (("events", "omitted_events"), ("files", "omitted_files"),
                                   ("dsh_external", "omitted_dsh_external")):
                 records = turn.get(field)
@@ -179,6 +223,23 @@ def _fit_state(state, max_bytes, session_id="", dispatch_id=""):
                 # Leave space for the revision that lets the panel recover the full text.
                 _clip_turn_text(turn, 112)
 
+    if state.get("supports_task_paging") and _payload_size(state) > max_bytes:
+        # Page keys are a contract. Discard optional display fields before
+        # falling back to a separate, single-session detail request.
+        from history_page import summary
+        for index, session in enumerate(sessions):
+            if session.get("history_preview"):
+                sessions[index] = summary(session, minimal=True)
+                sessions[index].pop("_order", None)
+        if _payload_size(state) > max_bytes:
+            for index, session in enumerate(sessions):
+                if not session.get("history_preview"):
+                    sessions[index] = summary(session, minimal=True)
+                    sessions[index].pop("_order", None)
+                    state["detail_deferred"] = True
+        if _payload_size(state) > max_bytes:
+            raise ValueError("Dashboard page exceeds its byte budget")
+
     if len(sessions) > 1 and _payload_size(state) > max_bytes:
         for session in sorted(sessions, key=lambda s: _session_priority(s, session_id, dispatch_id)):
             turns = session.get("turns", [])
@@ -211,6 +272,17 @@ def _fit_state(state, max_bytes, session_id="", dispatch_id=""):
                 start = end
                 while start:
                     cost = _payload_size(records[start - 1]) + 2
+                    if cost > room and tail_only and field == "dsh_external" and turn.get("dsh_history"):
+                        # Keep a readable prefix and a cursor at small panel budgets.
+                        tail = dict(records[start - 1], prompt="", truncated=True)
+                        tail.pop("request",None)
+                        tail.pop("anchor",None)
+                        for cap in (512,128,32,0):
+                            tail["reply"] = tail.get("reply","")[:cap]
+                            cost = _payload_size(tail) + 2
+                            if cost <= room:
+                                records = [*records[:-1],tail]
+                                break
                     if cost > room:
                         break
                     room -= cost
@@ -230,6 +302,11 @@ def _fit_state(state, max_bytes, session_id="", dispatch_id=""):
     if turns:
         target_turn = next((t for t in turns if dispatch_id and t.get("dispatch_id") == dispatch_id), turns[-1])
         session["turns"] = [target_turn]
+        if _payload_size(state) <= max_bytes:
+            return state
+        # A single focused turn needs no list sort key. Keep the model
+        # identities and action tokens even at the smallest byte budget.
+        target_turn.pop("dispatch_created_ms", None)
         if _payload_size(state) <= max_bytes:
             return state
         _clip_turn_text(target_turn, 0)
@@ -254,23 +331,36 @@ def _fit_state(state, max_bytes, session_id="", dispatch_id=""):
         if _payload_size(state) <= max_bytes:
             return state
     # At the smallest budgets preserve the focused turn, its action tokens and the poll fingerprint.
-    for key in ("runtime", "supports_overview_owner", "supports_history_previews",
+    for key in ("history_projects", "supports_session_detail", "chat_titles", "runtime", "supports_overview_owner", "supports_history_previews",
                 "language", "opened_at_ms", "server_time_ms", "write_sandbox"):
         if key in state:
             state.pop(key)
             if _payload_size(state) <= max_bytes:
                 return state
+    if turns:
+        # Long workspace paths can leave a focused turn just over budget.
+        # Omit empty optional metadata only as a last resort. Both workspace
+        # paths, model identity, action tokens and text revisions must survive.
+        for key in ("dispatch_notices", "terminal_delivery", "latest_question_reply",
+                    "question_replies", "pending_questions", "parent_dispatch_id"):
+            if target_turn.get(key) in (None, [], ""):
+                target_turn.pop(key, None)
+        if _payload_size(state) <= max_bytes:
+            return state
     raise ValueError("Dashboard session exceeds its byte budget")
 
 
 def turn_text_page(snapshot, session_id, turn_id, dispatch_id, field, revision, start, max_bytes):
-    if field not in ("prompt", "final_message") and not (isinstance(field, str) and field.startswith("question:") and dispatch_id):
+    if field not in ("prompt", "final_message") and not (isinstance(field, str) and field.startswith(("question:", "dsh:")) and dispatch_id):
         raise ValueError(localize("无效的任务文本类型"))
     turn = next((t for s in snapshot["sessions"] if s["session_id"] == session_id
                  for t in s["turns"] if t["turn_id"] == turn_id and
                  (not dispatch_id or t.get("dispatch_id") == dispatch_id)), None)
     if turn is None:
         raise ValueError(localize("找不到当前范围内的这轮任务"))
+    if field.startswith("dsh:"):
+        import dsh_context
+        return dsh_context.history_page(turn, field, revision, start, max_bytes)
     if field.startswith("question:"):
         qid = field.partition(":")[2]
         item = next((q for q in turn.get("pending_questions", []) if q["question_id"] == qid), None)

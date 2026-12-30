@@ -18,7 +18,7 @@ if __name__ == "__main__":
     runpy.run_path(str(Path(__file__).resolve().parent / "plugin" / "monitor_source.py"))["use_source"]()
 
 from plugin.monitor_language import active_language, localize, use_language
-from plugin import dsh_groups, install_recovery, updates
+from plugin import dsh_groups, install_recovery, updates, tool_loading
 from plugin.dispatch_log import retry_sharing, worker_alive
 from plugin.codex_paths import codex_home, dsh_home, monitor_env, monitor_connection
 
@@ -26,6 +26,12 @@ ROOT = Path(__file__).resolve().parent
 DEFAULT_TARGET = Path.home() / '.gemini/config/plugins/antigravity-codex-monitor'
 APP_URI = 'ui://antigravity-codex-monitor/app.html'
 PLUGIN_NAME = 'antigravity-codex-monitor'
+
+from plugin.mcp_input import MODEL_TOOLS
+
+
+def configure_direct_tools(monitor, previous="", *, keep=False):
+    return tool_loading.defaults(monitor, previous, keep=keep)
 
 
 def run_checked(args):
@@ -86,18 +92,27 @@ def executor_report(target, entry, script, python):
 
 
 def doctor(args):
-    config = args.target_dir / 'mcp_config.json'
-    settings = json.loads(config.read_text(encoding='utf-8-sig')) if config.is_file() else {}
-    entry = settings.get('mcpServers', {}).get(monitor_connection(settings), {})
+    target = args.target_dir.expanduser().resolve()
+    try:
+        _, entry = tool_loading.connection(read_install_config(target))
+    except (ValueError, OSError, RuntimeError):
+        # A damaged registration is a diagnostic result. Probe local defaults
+        # without executing a command from the rejected configuration.
+        entry = {}
+    loading = tool_loading.local_status(target)
+    if getattr(args, 'host', False):
+        from plugin.tool_diagnostics import check_host
+        workspace = getattr(args, 'workspace', None)
+        loading["host"] = check_host(target, loading, workspace.expanduser() if workspace else None)
     python = discover_python(args.python or entry.get('command'))
     if not python and not args.python and entry.get('command'):
         python = discover_python()
-    report = executor_report(args.target_dir, entry, ROOT / 'plugin/executables.py', sys.executable)
+    report = executor_report(target, entry, ROOT / 'plugin/executables.py', sys.executable)
     conflict = (Path.home()/'.gemini/config/skills/codex-worker').exists()
-    previous = updates.installed_version(args.target_dir)
+    previous = updates.installed_version(target)
     package = updates.installed_version(ROOT / 'plugin')
-    return {'installed_version': previous, 'package_version': package,
-            'major_upgrade': updates.major_notice(previous, package), 'python':python, 'codex':report['codex']['path'], 'codex_version':report['codex'].get('version'), 'dsh':report['dsh']['path'], 'executors':report, 'installed':(args.target_dir/'plugin.json').is_file(), 'source_ui_exists':(ROOT/'plugin/ui/app.html').is_file(), 'installed_ui_exists':(args.target_dir/'ui/app.html').is_file(),
+    return {'installed_version': previous, 'package_version': package, 'tool_loading': loading,
+            'major_upgrade': updates.major_notice(previous, package), 'python':python, 'codex':report['codex']['path'], 'codex_version':report['codex'].get('version'), 'dsh':report['dsh']['path'], 'executors':report, 'installed':(target/'plugin.json').is_file(), 'source_ui_exists':(ROOT/'plugin/ui/app.html').is_file(), 'installed_ui_exists':(target/'ui/app.html').is_file(),
             'standalone_skill_conflict':conflict, 'warning':localize('将保留独立的 codex-worker 技能。Monitor 使用内置的 monitor-dispatch 技能。') if conflict else None}
 
 
@@ -146,8 +161,60 @@ def configured_homes(target, config):
 
 
 def read_install_config(target):
-    path = target / 'mcp_config.json'
-    return json.loads(path.read_text(encoding='utf-8-sig')) if path.is_file() else {}
+    raw = tool_loading.read(target)
+    return tool_loading.parse(raw) if raw is not None else {}
+
+
+def tools(args):
+    """Preview a single loading change, or apply it under the install and worker gates."""
+    target = check_target(args.target_dir)
+    require_owned_plugin(target)
+    if retained_install(target) or (target / "plugin.json").is_symlink():
+        raise ValueError("Monitor is not installed")
+    raw = tool_loading.read(target)
+    if raw is None:
+        raise ValueError("Monitor configuration missing")
+    config = tool_loading.parse(raw)
+    name, entry = tool_loading.connection(config, installed=True)
+    journal = tool_loading.read(target, tool_loading.RECORD)
+    rows = tool_loading.history(journal, entry)
+    after, stack, report = tool_loading.preview(entry, rows, mode=args.mode, enable=args.enable,
+                                                disable=args.disable, undo=args.undo)
+    report.update(server=target.name+'_'+name, undo_available=bool(rows),
+                  pending_update=install_recovery.pending(target))
+    if not args.apply or (not report['changed'] and not args.undo):
+        return report
+    home, _ = configured_homes(target, config)
+    config["mcpServers"][name] = after
+    encoded = (json.dumps(config, indent=2)+'\n').encode()
+    with updates.install_lock(target):
+        require_owned_plugin(target)
+        if retained_install(target) or install_recovery.pending(target):
+            raise ValueError("Finish Monitor installation before changing tool settings")
+        with updates.idle_dispatches(home):
+            if (tool_loading.read(target) != raw or
+                    tool_loading.read(target, tool_loading.RECORD) != journal):
+                raise ValueError("Monitor settings changed. Preview again.")
+            record = target / tool_loading.RECORD
+            path = target / tool_loading.CONFIG
+            if not report['changed']:
+                install_recovery._write(record, tool_loading.record(stack), expected=journal)
+                report.update(applied=True, undo_available=bool(stack))
+                return report
+            prepared = tool_loading.record(rows if args.undo else stack, pending="undo" if args.undo else "change")
+            install_recovery._write(record, prepared, expected=journal)
+            try:
+                install_recovery._write(path, encoded, expected=raw)
+            except BaseException:
+                if tool_loading.read(target) != encoded:
+                    install_recovery._write(record, journal, expected=prepared)
+                raise
+            if tool_loading.read(target) != encoded:
+                raise ValueError("Monitor configuration changed after saving. Check tool settings.")
+            install_recovery._write(record, tool_loading.record(stack), expected=prepared)
+    report.update(applied=True, undo_available=bool(stack), reload_required=True,
+                  next_step=localize("请手动刷新 Monitor 或重载插件，再检查宿主工具状态。"))
+    return report
 
 
 PACKAGE_FILES = '.monitor-package-files.json'
@@ -192,6 +259,8 @@ def stale_package_files(staged, target, protected, *, retain_bridge=False):
     # Older releases had no inventory. Only sweep bytecode beside package source.
     folders = {target / src.parent.relative_to(staged) for src in staged.rglob('*.py')}
     for name in paths:
+        if install_recovery.personal_path(name):
+            continue
         rel = Path(name)
         dest = target / rel
         if rel.is_absolute() or '..' in rel.parts or dest.resolve() != dest or dest == target:
@@ -215,7 +284,8 @@ def replace_locked_install(staged, target, finish=None, protected=()):
     # In that case its files can still be replaced atomically, one at a time.
     saved = staged.parent / 'rollback'
     changed = []
-    sources = [p for p in staged.rglob('*') if p.is_file()]
+    install_recovery.local_rules(target)
+    sources = [p for p in staged.rglob('*') if p.is_file() and not install_recovery.personal_path(p.relative_to(staged))]
     sources.sort(key=lambda p: (p.name == 'plugin.json', (target / p.relative_to(staged)).exists()))
     try:
         for obsolete in stale_package_files(staged, target, protected):
@@ -301,12 +371,22 @@ def install(args):
         if target.exists() and (args.force or retained_install(target)):
             require_owned_plugin(target)
             config = read_install_config(target)
+            tool_loading.connection(config)
             active, protected = configured_homes(target, config)
             previous = updates.version_number(updates.installed_version(target))
+            incoming = updates.installed_version(ROOT/"plugin")
+            expected = getattr(args,'update_from',None)
+            if expected and (updates.installed_version(target)!=expected or not previous
+                             or updates.version_number(incoming)<=previous):
+                raise ValueError(localize("本机版本已变化，请重新检查更新"))
+            if previous and previous <= updates.version_number(incoming):
+                from plugin import dsh_upgrade
+                with updates.idle_dispatches(active,include_legacy=False):
+                    if previous < updates.version_number(incoming):
+                        backup_ledger(active,incoming)
+                # Old sidecars must be able to commit the stop acknowledgment.
+                dsh_upgrade.prepare(active)
             with updates.idle_dispatches(active):
-                incoming = updates.installed_version(ROOT/"plugin")
-                if previous and previous < updates.version_number(incoming):
-                    backup_ledger(active, incoming)
                 result = install_locked(args, target, config, protected=protected)
             if previous and previous < (2, 5, 0):
                 wait_for_upgraded_sidecar(target, active)
@@ -379,9 +459,9 @@ def install_locked(args, target, config=None, *, protected=()):
             raise FileExistsError(localize('目标已存在。如需升级，请添加 --force'))
     if notice:
         print(localize("大版本更新 v{0} → v{1}。{2}", previous, version, notice['message']), file=sys.stderr, flush=True)
-    config_file = target / 'mcp_config.json'
     if config is None:
-        config = json.loads(config_file.read_text(encoding='utf-8-sig')) if config_file.is_file() else {}
+        config = read_install_config(target)
+    tool_loading.connection(config)
     source_config = json.loads(json.dumps(config))
     servers = config.setdefault('mcpServers', {})
     connection = monitor_connection(config)
@@ -399,15 +479,15 @@ def install_locked(args, target, config=None, *, protected=()):
     if args.python is None and isinstance(configured, str) and Path(configured).is_absolute():
         if not py or os.path.normcase(configured) != os.path.normcase(py['path']):
             py = discover_python(configured) or py
-    warning = None
+    warnings = []
     if not py:
         if args.python is not None:
             raise RuntimeError(localize('指定的 Python 解释器未通过 MCP 检查：{0}', args.python))
         if not args.force or target.exists():
             raise RuntimeError(localize('找不到已安装 MCP 的 Python。请运行 python -m pip install -r requirements.txt'))
         py = {'path':os.path.abspath(sys.executable), 'mcp_version':None}
-        warning = localize('已强制安装，请运行 python -m pip install -r requirements.txt 配置 MCP 依赖。')
-    if not warning:
+        warnings.append(localize('已强制安装，请运行 python -m pip install -r requirements.txt 配置 MCP 依赖。'))
+    else:
         ensure_log_reader(py['path'])
     server_script = '${PLUGIN_ROOT}/server.py'
     launch_args = monitor.get('args', [])
@@ -425,6 +505,12 @@ def install_locked(args, target, config=None, *, protected=()):
     if app_install:
         launch_args = [arg for arg in launch_args if not arg.startswith('--monitor-connection=')]
     monitor.update(command=py['path'], args=launch_args)
+    previous_record = tool_loading.read(target, tool_loading.RECORD)
+    rows = tool_loading.history(previous_record, monitor)
+    migrated = configure_direct_tools(monitor, previous, keep=getattr(args, 'keep_tool_loading', False))
+    if migrated:
+        rows.append(dict(kind='migration', edits=migrated))
+        warnings.append(localize("旧版默认工具已改为仅预加载派单和续接。可用 python install.py tools --undo --apply 撤销。"))
     if getattr(args, 'followup_mode', None):
         monitor.setdefault('env', {})['ANTIGRAVITY_MONITOR_FOLLOWUP_MODE'] = args.followup_mode
     elif target.parent == DEFAULT_TARGET.resolve().parent and target.name == PLUGIN_NAME:
@@ -456,7 +542,9 @@ def install_locked(args, target, config=None, *, protected=()):
     staging_parent = target.parent.parent if app_install and target.parent.name == 'plugins' else target.parent
     with tempfile.TemporaryDirectory(dir=staging_parent, prefix=f'.{target.name}-') as staging:
         staged = Path(staging)/'plugin'
-        shutil.copytree(ROOT/'plugin', staged, ignore=shutil.ignore_patterns('__pycache__', '*.pyc'))
+        excluded_rules = {Path(rule).name.casefold() for rule in install_recovery.LOCAL_RULES}
+        shutil.copytree(ROOT/'plugin', staged, ignore=lambda folder, names: {
+            name for name in names if name == '__pycache__' or name.endswith('.pyc') or name.casefold() in excluded_rules})
         if target == DEFAULT_TARGET.resolve() and (desktop_home/'profiles/desktop').is_dir():
             revision = dsh_groups.stage_desktop_bridge(staged)
             change = dsh_groups.desktop_change(target, data_home=desktop_home, revision=revision)
@@ -482,7 +570,10 @@ def install_locked(args, target, config=None, *, protected=()):
             for instructions in (staged/'rules/AGENTS.md', staged/'skills/monitor-dispatch/SKILL.md'):
                 with instructions.open('a', encoding='utf-8') as stream:
                     stream.write(f'\nFor this installation, call Monitor tools on MCP server `{owner}`. '
-                                 'Use this registered server when continuing a chat opened before an upgrade.\n')
+                                 'Use this registered server when continuing a chat opened before an upgrade. '
+                                 'For a listed lazy tool use call_mcp_tool with an object, e.g. '
+                                 f'`{{"ServerName":"{owner}","ToolName":"get_dispatch_status",'
+                                 '"Arguments":{"dispatch_id":"review-1"}}`. Substitute the actual ID.\n')
         inventory = sorted(path.relative_to(staged).as_posix() for path in staged.rglob('*') if path.is_file())
         (staged / PACKAGE_FILES).write_text(json.dumps(inventory), encoding='utf-8')
         migration = notice or updates.read_notice(target)
@@ -492,6 +583,8 @@ def install_locked(args, target, config=None, *, protected=()):
         if policy.is_file() and not policy.is_symlink():
             shutil.copy2(policy, staged / policy.name)
         (staged/'mcp_config.json').write_text(json.dumps(config, indent=2)+'\n',encoding='utf-8')
+        if previous_record is not None or rows:
+            (staged/tool_loading.RECORD).write_bytes(tool_loading.record(rows))
         sidecar_path = staged/'sidecars/followup/sidecar.json'
         sidecar = json.loads(sidecar_path.read_text(encoding='utf-8'))
         sidecar['command'] = py['path']
@@ -517,12 +610,17 @@ def install_locked(args, target, config=None, *, protected=()):
         backup = None
         if target.exists():
             require_owned_plugin(target)
+            install_recovery.local_rules(target)
+            if (read_install_config(target) != source_config or
+                    tool_loading.read(target, tool_loading.RECORD) != previous_record):
+                raise ValueError("Monitor settings changed during installation. Retry the update.")
             if app_install and not retained_install(target):
                 # Exercise the complete package before creating the recovery
                 # record. A killed verifier leaves the live installation intact.
                 if expected:
                     verify(argparse.Namespace(target_dir=staged, python=py['path'], panel_only=True))
-                if read_install_config(target) != source_config:
+                if (read_install_config(target) != source_config or
+                        tool_loading.read(target, tool_loading.RECORD) != previous_record):
                     raise ValueError("Monitor settings changed during installation. Retry the update.")
                 if policy.is_file() and not policy.is_symlink():
                     shutil.copy2(policy, staged / policy.name)
@@ -543,6 +641,14 @@ def install_locked(args, target, config=None, *, protected=()):
                         raise
                     replace_locked_install(staged, target, finish)
                     backup = None
+            if backup:
+                # Read after the rename so edits made during validation win.
+                if read_install_config(backup) != source_config or tool_loading.read(backup, tool_loading.RECORD) != previous_record:
+                    raise ValueError("Monitor settings changed during installation. Retry the update.")
+                for name, content in install_recovery.local_rules(backup).items():
+                    if content is not None:
+                        (staged / name).write_bytes(content)
+                        shutil.copymode(backup / name, staged / name)
             if not target.exists():
                 staged.rename(target)
                 published = True
@@ -555,20 +661,32 @@ def install_locked(args, target, config=None, *, protected=()):
             raise
         if backup:
             shutil.rmtree(backup)
+    local = install_recovery.personal_rule(target)
+    if local is not None:
+        lines = local.decode('utf-8-sig', 'replace').splitlines()
+        end = lines.index('---', 1) if '---' in lines[1:] else 0
+        if not end or lines[0] != '---' or not any(line.startswith('trigger:') and line[8:].strip() for line in lines[1:end]):
+            warnings.append(str(target / install_recovery.PERSONAL) + (
+                ' — preserved. Add YAML front matter with trigger: always_on to enable this rule.'
+                if active_language() == 'en' else ' 已保留。请在文件开头的两行 --- 之间添加 trigger: always_on 以启用规则。'))
     grouped = bool(change)
     if grouped and previous_home != desktop_home:
-        warning = retire_desktop(target, previous_home, desktop_home) or warning
+        if warning := retire_desktop(target, previous_home, desktop_home):
+            warnings.append(warning)
     # Hold the existing dispatch gate through the desktop's configuration reload.
     # Disabled HMR is a supported setting. Keep the new registration for next boot.
     if grouped and live_desktop and not dsh_groups.wait_for_revision(desktop_home, revision):
-        warning = localize("Monitor 已安装，DSH 尚未加载新版桥接。请重启 DSH 桌面端。")
+        warnings.append(localize("Monitor 已安装，DSH 尚未加载新版桥接。请重启 DSH 桌面端。"))
     # Rotating a bridge entry must not rename historical workspaces.
     if first_registration:
         try:
             subprocess.run([py['path'], str(target / 'workspace_names.py')], check=True, env=service_env, cwd=target)
         except (OSError, subprocess.SubprocessError) as exc:
-            warning = localize("插件已安装，已有工作区名称同步失败：{0}", exc)
-    return {'installed':str(target), 'version':version, 'major_upgrade':notice, 'python':py, 'warning':warning, 'standalone_skill_conflict':info['standalone_skill_conflict'], 'dsh_desktop_groups':grouped}
+            warnings.append(localize("插件已安装，已有工作区名称同步失败：{0}", exc))
+    warning = '\n'.join(warnings) or None
+    return {'installed':str(target), 'version':version, 'major_upgrade':notice, 'python':py, 'warning':warning,
+            'tool_loading':tool_loading.local_status(target), 'migrated_tools':list(migrated),
+            'standalone_skill_conflict':info['standalone_skill_conflict'], 'dsh_desktop_groups':grouped}
 
 
 def verify(args):
@@ -614,17 +732,18 @@ def verify(args):
         names = set(listed)
         panel_tools = {'export_monitor_logs', 'configure_dsh_project', 'copy_dsh_project_memory', 'control_dsh_goal', 'save_new_chat_models', 'save_global_defaults', 'save_workspace_mode',
                        'save_dsh_model_settings', 'save_codex_model_settings', 'set_codex_model_policy', 'set_default_codex_model', 'set_next_codex_effort',
-                       'cancel_pending_dispatch', 'get_monitor_text', 'manage_codex_cli_update', 'compact_codex_context','compact_dsh_context','approve_dsh_action'}
-        required = {'open_codex_monitor', 'get_codex_state', 'get_dispatch_status', 'get_monitor_events', 'cancel_monitor_dispatch', 'delete_monitor_chat',
+                       'cancel_pending_dispatch', 'get_monitor_text', 'manage_codex_cli_update', 'compact_codex_context','compact_dsh_context','approve_dsh_action',
+                       'control_session_access','control_dsh_watch','control_dsh_approvals','monitor_goal_history','monitor_subagents'}
+        required = {'open_codex_monitor', 'open_codex_monitor_batch', 'get_codex_state', 'get_dispatch_status', 'get_monitor_events', 'cancel_monitor_dispatch', 'delete_monitor_chat',
                     'confirm_monitor_dispatch', 'continue_monitor_dispatch', 'steer_monitor_dispatch', 'reply_to_monitor_question', 'set_monitor_executor', 'set_codex_dispatch_speed',
-                    'list_dsh_sessions', 'read_dsh_session', 'list_dsh_workspaces', 'manage_dsh_workspace',
+                    'notify_conversation','respond_to_dsh_delegation','list_codex_sessions', 'list_dsh_sessions', 'read_session', 'list_dsh_workspaces', 'manage_dsh_workspace',
                     'list_dsh_models', 'list_codex_models', 'check_monitor_update', 'install_monitor_update', 'dismiss_monitor_upgrade'} | panel_tools
         invalid = [name for name in names if len("mcp_antigravity-codex-monitor_monitor_" + name) > 64]
         if invalid:
             raise RuntimeError(localize('MCP 工具名称超出 Antigravity 的长度限制：') + ", ".join(sorted(invalid)))
         if not required <= names:
             raise RuntimeError(localize('缺少 MCP 工具：') + ', '.join(sorted(required - names)))
-        for name in sorted(panel_tools):
+        for name in sorted(names - set(MODEL_TOOLS)):
             meta = listed[name].get('_meta') or {}
             ui = meta.get('ui') if isinstance(meta, dict) else None
             if not isinstance(ui, dict) or ui.get('visibility') != ['app']:
@@ -691,7 +810,17 @@ def uninstall_locked(target):
                 try:
                     if protected:
                         keep = {target / home.relative_to(target).parts[0] for home in protected}
-                        keep.update(target / name for name in ('plugin.json', 'mcp_config.json', RETAINED_MANIFEST))
+                        keep.update(target / name for name in ('plugin.json', 'mcp_config.json',
+                                                               tool_loading.RECORD, RETAINED_MANIFEST))
+                        local = install_recovery.local_rules(target)
+                        if any(value is not None for value in local.values()) and target / 'rules' not in keep:
+                            keep.add(target / 'rules')
+                            (saved / 'rules').mkdir()
+                            for rule in (target / 'rules').iterdir():
+                                if not install_recovery.personal_path(rule.relative_to(target)):
+                                    dest = saved / 'rules' / rule.name
+                                    rule.rename(dest)
+                                    moved.append((rule, dest))
                         for path in target.iterdir():
                             if path not in keep:
                                 dest = saved / path.name
@@ -733,8 +862,20 @@ def main(argv=None):
     common.add_argument('--update-from', help='Apply a panel update only to this installed version and verify before committing')
     parser = argparse.ArgumentParser(parents=[common])
     subs = parser.add_subparsers(dest='command', required=True)
-    for name in ('doctor','install','verify','uninstall'):
+    for name in ('doctor','install','verify','uninstall','tools'):
         sub = subs.add_parser(name)
+        if name == 'install':
+            sub.add_argument('--keep-tool-loading', action='store_true', help='Preserve v2.8.13/14 all-eager preferences')
+        if name == 'doctor':
+            sub.add_argument('--host', action='store_true', help='Read local Desktop tool status and customization budget')
+            sub.add_argument('--workspace', type=Path, help='Check this workspace instead of the global budget')
+        if name == 'tools':
+            modes = sub.add_mutually_exclusive_group(required=True)
+            modes.add_argument('--mode', choices=tool_loading.MODES)
+            modes.add_argument('--enable', choices=MODEL_TOOLS, help='Preload one tool')
+            modes.add_argument('--disable', choices=MODEL_TOOLS, help='Load one tool lazily')
+            modes.add_argument('--undo', action='store_true', help='Undo the last loading change')
+            sub.add_argument('--apply', action='store_true', help='Write the change. Default is preview only.')
         for action in common._actions:
             if action.dest != 'help':
                 import copy
@@ -747,7 +888,10 @@ def main(argv=None):
             result = globals()[args.command](args)
             if not args.json:
                 summary = {"doctor": "环境检查完成。", "install": "插件已安装。", "verify": "插件验证通过。", "uninstall": "插件已卸载。"}
-                print(localize(summary[args.command]), file=sys.stderr)
+                if args.command == 'tools':
+                    print(localize("工具设置已保存。" if result['applied'] else "仅预览，未修改工具设置。"), file=sys.stderr)
+                else:
+                    print(localize(summary[args.command]), file=sys.stderr)
         if args.json:
             print(json.dumps(result))  # A machine-readable receipt must survive any redirected code page.
         else:

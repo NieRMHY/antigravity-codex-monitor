@@ -415,7 +415,10 @@ def npm_dsh_command(path, env):
     shim = Path(path)
     if sys.platform != "win32" or not shim.is_absolute() or shim.name.lower() not in ("dsh.cmd", "dsh.bat"):
         return None
-    entry = shim.parent / "node_modules/@deepseek-ai/dsh/lib/bin.js"
+    local = shim.parent.name.lower() == ".bin" and shim.parent.parent.name.lower() == "node_modules"
+    prefix = rb"\.\." if local else b"node_modules"
+    modules = shim.parent.parent if local else shim.parent / "node_modules"
+    entry = modules / "@deepseek-ai/dsh/lib/bin.js"
     if not entry.is_file():
         return None
     with shim.open("rb") as stream:
@@ -429,7 +432,7 @@ def npm_dsh_command(path, env):
             or b'call :find_dp0' not in lines
             or any(line.startswith((b"set ", b"@set ")) and not line.startswith(
                 (b"set dp0=", b'set "_prog=', b"set pathext=")) for line in lines)
-            or not re.search(rb'&\s*"%_prog%"\s+"%dp0%\\node_modules\\@deepseek-ai\\dsh\\lib\\bin\.js"\s+%\*$', lines[-1])):
+            or not re.search(rb'&\s*"%_prog%"\s+"%dp0%\\' + prefix + rb'\\@deepseek-ai\\dsh\\lib\\bin\.js"\s+%\*$', lines[-1])):
         return None
     # Windows which() can prefer the working directory and accepts .cmd/.bat.
     # A recognized npm shim must not fall back to that search via cmd.exe either.

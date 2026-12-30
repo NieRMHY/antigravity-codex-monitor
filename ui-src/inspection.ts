@@ -1,20 +1,18 @@
-type Watch = {
-  id:string; root?:string; state:string; revision:number; targets:string[]; host:string; minutes:number;
-  extended?:boolean; include_progress?:boolean; review?:string; response?:string; log_count?:number;
-  stale_minutes?:number; expires:number; triggered?:number; completed?:number; next?:number; failure?:string;
-};
+import { mountApprovals } from './approvals';
+import { syncSelects } from './picker';
+
 type Pref = {policy:'normal'|'silent'; choice?:string; next_policy?:'normal'|'silent'|null;
-  global_policy?:'normal'|'silent'; desktop:boolean; revision:number};
-type Task = {id:string; label:string; executor:string; status:string};
-type Policy = {stamp:string;allowed:boolean;source:string;response:string;responses?:string[];choices:string[]};
-type Plan = {id:string;title:string;prompt:string;rule:string;status:string;due:string;modified:string;execution?:string};
-type Automation = {policy:Policy;sessions:{sid:string;host:string;online:boolean;preset:string;tools:string;
-  issue?:string;pending?:string[];plans:Plan[];policy:Policy}[];notices:{id:string;sid:string;state:string;body:string;created:number;repeats:number}[]};
-type Caps = Pref & {selected:boolean; ready:boolean; host:string; events:boolean; locked:boolean; items:Task[]; more:boolean;automation?:Automation};
-export type Inspection = {
-  preferences?:Pref; watch?:Watch;
-  alerts:{severity:string; body:string; repeats:number; state:string; created:number; dispatch:string}[];
-};
+  global_policy?:'normal'|'silent'; revision:number};
+type Policy = {stamp:string;allowed:boolean;source:string;choices:string[]};
+type Plan = {shared_run?:boolean;turn_key?:string;report?:boolean;report_revision?:number;converted?:boolean;host?:string;kind?:string;reserved?:string;history?:{host:string;native:string;state:string;modified:string}[];id:string;title:string;prompt:string;rule:string;status:string;due:string;modified:string;execution?:string};
+type Automation = {messaging?:{project:string;enabled:boolean;receive:boolean;revision:number;inbox:number;peers:string[];titles:Record<string,string>};policy:Policy;sessions:{sid:string;host:string;online:boolean;preset:string;tools:string;
+  handoff?:{source:string;destination:string;phase:string;started:number;finished:number};
+  environment?:{revision:number;directory:string;ceiling:string;preset:string;changed:number}[];
+  issue?:string;pending?:string[];plans:Plan[];policy:Policy}[];failures?:{sid:string;code:string;count:number;updated:number;recovered?:number}[];
+  migrations?:{id:string;state:string;host:string;minutes:number;expires:number;review?:string;targets:string[];logs:string[];revision:number;issue?:string}[];
+  notices:{id:string;target?:string;sender?:string;length?:number;problem?:string;sid:string;state:string;body:string;created:number;repeats:number}[]};
+type Caps = Pref & {events:boolean;automation?:Automation};
+export type Inspection = {preferences?:Pref};
 type Call=(action:string, id:string, revision:number, data:Record<string,unknown>)=>Promise<any>;
 const byId=(id:string)=>document.getElementById(id)!;
 const sheet=()=>byId('inspection-dialog') as HTMLDialogElement;
@@ -22,36 +20,36 @@ const content=()=>byId('iw-content');
 const actions=()=>byId('iw-actions');
 const status=()=>byId('iw-status');
 const tr=(cn:string,en:string)=>english?en:cn;
-const title=()=>tr('DSH 回执与定时','DSH receipts & schedules');
-const ended=(w?:Watch)=>!w || ['stopped','expired','failed'].includes(w.state);
-const names:Record<string,string>={active:'巡检中',pending:'准备中',paused:'已暂停',changing:'变更中',offline:'离线',
+const title=()=>web?tr('定时管理','Schedules'):tr('DSH 管理','DSH controls');
+const names:Record<string,string>={active:'运行中',pending:'准备中',paused:'已暂停',changing:'变更中',offline:'离线',
   stopped:'已停止',expired:'已到期',failed:'失败',queued:'排队中',delivered:'宿主已接收',uncertain:'待核实',
   recorded:'仅记录',sending:'发送中',revoked:'已撤销',cancelled:'已取消',limited:'已限流',merged:'已合并',completed:'已完成',
-  aborted:'已中止',running:'执行中',warning:'警告',error:'错误',info:'信息'};
+  aborted:'已中止',running:'执行中',draft:'等待转换',registered:'已登记',archived:'已归档',linked:'已转换',blocked:'待核实'};
 const label=(s:string)=>english?(s==='delivered'?'Host accepted':s):(names[s]||s);
 const stamp=(n?:number)=>n?new Date(n).toLocaleString(english?'en-US':'zh-CN'):'—';
 type Overview = {target:string; select:(target:string)=>void};
+type WebTarget={key:string;chat:string;sid:string;token:string;label:string};
+type WebSchedules={resolve:(key?:string)=>WebTarget|undefined;
+  send:(chat:string,token:string,data:Record<string,unknown>)=>Promise<Automation>};
+let web:WebSchedules|undefined, bound:WebTarget|undefined, plans:Automation|undefined;
 let overview:Overview|undefined;
 let owner='', info:Inspection|undefined, english=false, call:Call, caps:Caps|undefined;
-let tab=0, generation=0, opener:HTMLElement|null=null, busy=false, loading=false, lookup=0;
-let receipt='normal', editing=false, selected=new Set<string>(), pick='', gap=5, life=120, stale=0;
+let tab=0, generation=0, opener:HTMLElement|null=null, busy=false, loading=false;
+let receipt='normal';
+const reading=new Map<string,number>();
 let nextOnly=false;
 function savedReceipt(cap:Caps){
   return nextOnly ? cap.next_policy || 'inherit' : cap.choice || cap.policy;
 }
-let extended=false,progress=false,supervise=false,rule='',logText='',replaceLogs=false;
-function advanced(w?:Watch){
-  extended=!!w?.extended;progress=!!w?.include_progress;supervise=w?.response==='supervise';
-  rule=w?.review||'';logText='';replaceLogs=false;
-}
-let planKey='', token='', filter='', offset=0, queryTimer:number|undefined;
-const tasks=new Map<string,Task>();
 function node<K extends keyof HTMLElementTagNameMap>(parent:HTMLElement,tag:K,text='',cls=''){
   const el=document.createElement(tag); if(text) el.textContent=text;
   if(cls) el.className=cls; parent.append(el); return el;
 }
+// A refresh or chat change replaces the controls and may also rebind the MCP caller.
+const currentControl=(el:HTMLElement)=>sheet().open&&sheet().contains(el);
 function button(parent:HTMLElement,text:string,click:()=>void,cls='',op=''){
-  const b=node(parent,'button',text,cls); b.type='button'; b.onclick=click;
+  const b=node(parent,'button',text,cls); b.type='button';
+  b.onclick=()=>{if(currentControl(b)&&!b.disabled)click()};
   if(op) b.dataset.operation=op;
   return b;
 }
@@ -86,20 +84,14 @@ function disclosure(parent:HTMLElement,key:string,symbol:keyof typeof symbols,ti
   if(state)node(head,'span',state,'iw-state');
   return row;
 }
-function resetDraft(){
-  const w=info?.watch;
-  advanced(editing?w:undefined);
-  selected=new Set(editing?w?.targets:[]);
-  if(pick && pick!==w?.root && selected.size<(extended?12:5)) selected.add(pick);
-  gap=editing&&w?w.minutes:5; stale=editing?w?.stale_minutes||0:0; life=120;
-  filter='';offset=0;planKey='';token='';
-}
 function invalidate(){
-  generation++;lookup++;window.clearTimeout(queryTimer); tasks.clear();caps=undefined;
-  busy=false;loading=false;pick='';editing=false;
-  advanced();selected.clear();filter='';planKey='';token='';
+  generation++;reading.clear();caps=undefined;plans=undefined;bound=undefined;
+  busy=false;loading=false;
   content().replaceChildren();actions().replaceChildren();status().textContent='';
   byId('iw-owner').textContent='';
+  byId('iw-approvals').replaceChildren();
+  byId('iw-approvals').hidden=true;
+  content().hidden=byId('iw-foot').hidden=false;
 }
 function close(){
   const d=sheet(); if(!d.open) return;
@@ -107,53 +99,47 @@ function close(){
   if(opener?.isConnected) opener.focus({preventScroll:true});
 }
 function entry(){
-  const w=info?.watch, el=byId('inspection-entry');
-  el.hidden=!owner && !overview;
+  const el=byId('inspection-entry');
+  el.hidden=web?!web.resolve():!owner && !overview;
   el.querySelector('span')!.textContent=title();
+  el.title=web?tr('管理所选任务所属对话的定时计划','Manage schedules for the selected task’s chat'):tr('回执、通知与定时、提醒记录和审批','Receipts, notifications, schedules, alerts and approvals');
   const silent=info?.preferences?.policy==='silent';
-  el.querySelector('small')!.textContent=w&&!ended(w)?label(w.state):silent?tr('静默','Silent'):w?label(w.state):'';
-  byId('followup-help')?.toggleAttribute('data-monitoring',w?.state==='active');
-  byId('inspection-shortcut').textContent=title()+' →';
-  byId('menu-watch-task').querySelector('span')!.textContent=tr('通知与定时','Notifications & schedules');
+  el.querySelector('small')!.textContent=silent?tr('静默','Silent'):'';
+  byId('inspection-shortcut').textContent=title();
+  byId('menu-watch-task').querySelector('span')!.textContent=web?title():tr('通知与定时','Notifications & schedules');
 }
-export function renderInspection(chat:string, data:Inspection|undefined, en:boolean, send:Call, scope?:Overview){
+export function renderInspection(chat:string, data:Inspection|undefined, en:boolean, send:Call, scope?:Overview, browser?:WebSchedules){
   if(!byId('inspection-entry')||!sheet())return;
-  const prev=info, changed=owner!==chat || english!==en || overview?.target!==scope?.target;
-  if(changed && sheet().open)close();
+  const changed=owner!==chat || english!==en || overview?.target!==scope?.target;
+  if(sheet().open && (changed || (bound && browser?.resolve(bound.key)?.token!==bound.token)))close();
+  web=browser;
   owner=chat; info=data;english=en;call=send;overview=scope;entry();
-  if(overview || !sheet().open || changed || busy || loading)return;
-  if(tab===2 && JSON.stringify(prev?.alerts)!==JSON.stringify(info?.alerts)) draw(true);
-  if(tab!==1)return;
-  if(info?.watch?.state==='active' && status().textContent===tr('已提交，请核对巡检状态。','Submitted. Check the reported status.'))status().textContent='';
-  const w=info?.watch, p=prev?.watch;
-  if(w?.id!==p?.id || w?.revision!==p?.revision || w?.state!==p?.state){
-    if(editing && (w?.id!==p?.id || w?.revision!==p?.revision || w?.state!=='active')){
-      editing=false;pick='';resetDraft();
-      status().textContent=tr('计划已变更，请核对当前版本。','Plan changed. Review the new version.');
-    }
-    draw(true);
-  }else if(!editing && w && JSON.stringify(p)!==JSON.stringify(w))draw(true);
 }
 export function openInspection(i=0,id='',from?:HTMLElement,next=false){
   const d=sheet();
-  if((!owner && !overview) || d.open || document.querySelector('dialog[open]'))return;
-  invalidate();opener=from||byId('more-btn');tab=i;pick=id;nextOnly=next;
-  editing=!!id && info?.watch?.state==='active';resetDraft();
+  const target=web?.resolve(id||undefined);
+  if((web?!target:!owner && !overview) || d.open || document.querySelector('dialog[open]'))return;
+  invalidate();bound=target;opener=from||byId('more-btn');tab=bound?1:i;nextOnly=next;
   receipt=info?.preferences?.policy||'normal';
   byId('inspection-title').textContent=title();
-  byId('iw-owner').textContent=tr('当前对话 · ','Current chat · ')+owner.slice(0,8);
+  const chat=byId('iw-owner');
+  chat.textContent=bound?tr('管理对话：','Managing chat: ')+bound.label:tr('当前对话：','Current chat: ')+owner.slice(0,8);
+  chat.title=bound?.chat||'';
   const x=byId('iw-close'); x.setAttribute('aria-label',tr('关闭','Close'));x.onclick=close;
   d.oncancel=e=>{e.preventDefault();close()};
-  d.onclose=()=>{if(!d.open && content().childNodes.length)invalidate()};
+  d.onclose=()=>{if(!d.open && (content().childNodes.length || byId('iw-approvals').childNodes.length))invalidate()};
   d.onclick=e=>{if(e.target===d && e.clientX<d.getBoundingClientRect().left)close()};
-  d.querySelector('nav')!.hidden=!!overview;
+  d.querySelector('nav')!.hidden=!!overview||!!bound;
+  if(bound){
+    d.showModal();x.focus({preventScroll:true});void inspect();return;
+  }
   if(overview){
     const {target,select}=overview;
     byId('iw-owner').textContent=tr('全部历史','All history');
-    node(content(),'h3',tr('回执和巡检按对话设置','Receipts and watches apply to one chat'));
+    node(content(),'h3',tr('请先选择要管理的对话','Choose a chat to manage'));
     if(target){
-      node(content(),'p',tr('切换到「当前对话」后即可查看和设置静默回执、创建巡检。','Switch to Current chat to set silent receipts or create a watch.'));
-      node(content(),'small',tr('目标对话 · ','Target chat · ')+target.slice(0,8));
+      node(content(),'p',tr('切换到「当前对话」即可管理回执、通知、定时与审批。','Switch to Current chat to manage receipts, notifications, schedules and approvals.'));
+      node(content(),'small',tr('目标对话：','Target chat: ')+target.slice(0,8));
       button(actions(),tr('切换并打开','Switch and open'),()=>{close();select(target)},'iw-primary','switch-chat');
     }else{
       node(content(),'p',tr('请先在历史中选择一项属于反重力对话的任务，再打开这里。','Select a task linked to an Antigravity chat in history, then reopen this panel.'));
@@ -161,41 +147,53 @@ export function openInspection(i=0,id='',from?:HTMLElement,next=false){
     d.showModal(); x.focus({preventScroll:true});return;
   }
   d.querySelectorAll('nav button').forEach((b,k)=>{
-    b.textContent=[tr('回执','Receipts'),tr('通知与定时','Schedules'),tr('提醒记录','Alerts')][k];
-    (b as HTMLButtonElement).onclick=()=>{tab=k;draw()};
+    b.textContent=[tr('回执','Receipts'),tr('通知与定时','Schedules'),tr('提醒记录','Alerts'),tr('审批','Approvals')][k];
+    (b as HTMLButtonElement).onclick=()=>{if(tab!==k){tab=k;draw()}};
   });
   d.showModal(); x.focus({preventScroll:true});void inspect();
 }
-async function inspect(){
-  const seq=generation;loading=true;status().textContent='';draw();
-  try{
-    const res=await call('inspect','',0,{search:filter,offset});
-    if(seq!==generation)return;
-    if(!Array.isArray(res?.items))throw Error();
-    caps=res;receipt=savedReceipt(res);res.items.forEach((t:Task)=>tasks.set(t.id,t));
-  }catch{if(seq===generation)status().textContent=tr('无法读取设置，请检查 MCP 和当前对话。','Check MCP and the current conversation.')}
-  finally{if(seq===generation){loading=false;draw()}}
+function sendWeb(data:Record<string,unknown>){
+  if(!bound || !web || web.resolve(bound.key)?.token!==bound.token)throw Error();
+  return web.send(bound.chat,bound.token,data);
 }
-async function save(op:string,data:Record<string,unknown>={},w?:Watch){
+async function inspect(){
+  if(loading||busy)return;
+  const seq=generation;loading=true;status().textContent='';
+  const refresh=!!bound && !!plans;
+  if(refresh)content().querySelectorAll('button').forEach(b=>b.disabled=true);
+  else draw();
+  try{
+    if(bound){
+      const result=await sendWeb({operation:'inspect'});
+      if(seq===generation)plans=result;
+    }else{
+      const res=await call('inspect','',0,{});
+      if(seq!==generation)return;
+      if(!Number.isInteger(res?.revision))throw Error();
+      caps=res;plans=res.automation;receipt=savedReceipt(res);
+    }
+  }catch(e){
+    if(seq!==generation)return;
+    if(bound){
+      plans=undefined;
+      status().textContent=tr('无法读取计划，请刷新并核对原对话。','Unable to load schedules. Refresh and check the original chat. ')+String((e as Error).message||'').slice(0,120);
+    }else status().textContent=tr('无法读取设置，请检查 MCP 和当前对话。','Check MCP and the current conversation.');
+  }finally{if(seq===generation){loading=false;draw(refresh)}}
+}
+async function save(op:string,data:Record<string,unknown>={}){
   if(busy)return;
   const seq=generation;busy=true;
   status().textContent=tr('请核对本机确认窗口。关闭面板不会代替确认。','Check the local confirmation window. Closing this view does not confirm.');
   actions().querySelectorAll('button').forEach(b=>b.disabled=true);
   content().querySelectorAll('input,select,button,textarea').forEach(b=>b.setAttribute('disabled',''));
   try{
-    const res=await call(op,w?.id||'',w?.revision??(op==='settings'?caps?.revision||0:0),data);
+    const res=await call(op,'',caps?.revision||0,data);
     if(seq!==generation)return;
     if(op==='settings'){
       if(!res.policy)throw Error();
-      info={...info,alerts:info?.alerts||[],preferences:res};entry();busy=false;await inspect();
+      info={preferences:res};entry();busy=false;await inspect();
       if(seq===generation && caps)status().textContent='next_policy' in data ?
         tr('下一单设置已保存。','Next task setting saved.') : tr('当前对话设置已保存。','Saved for this chat.');
-    }else{
-      editing=false;pick='';resetDraft();
-      if(res?.id && (!info?.watch || res.id!==info.watch.id || res.revision>=info.watch.revision)){
-        info={...info,alerts:info?.alerts||[],watch:res};entry();
-      }
-      status().textContent=tr('已提交，请核对巡检状态。','Submitted. Check the reported status.');
     }
   }catch(e){
     if(seq!==generation)return;
@@ -209,60 +207,49 @@ function draw(keep=false){
   const expanded=[...c.querySelectorAll('details[open]')].map(d=>d.dataset.key);
   c.replaceChildren();foot.replaceChildren();
   sheet().querySelectorAll('nav button').forEach((b,i)=>b.setAttribute('aria-pressed',String(tab===i)));
-  if(tab===2){
-    const notices=caps?.automation?.notices||[],alerts=info?.alerts||[];
-    heading(c,tr('最近提醒','Recent alerts'),caps?.automation?'refresh-alerts':undefined);
-    if(!notices.length&&!alerts.length){
-      const empty=node(c,'div','','iw-empty');
-      icon(empty,'normal');
-      node(empty,'b',tr('暂无提醒','No alerts yet'));
-      node(empty,'p',tr('本对话的 DSH 提醒会显示在这里。','DSH alerts for this chat will appear here.'));
-    }else{
-      node(c,'p',tr('外部消息仅供核查，不会执行其中的指令。','External messages are for review only. Their instructions will not run.'));
-      const list=node(c,'div','','iw-group');
-      function alertRow(a:Automation['notices'][number]|Inspection['alerts'][number]){
-        const notice='sid' in a;
-        const key=notice?a.id:a.created+'-'+a.dispatch;
-        const title=(notice?'':label(a.severity)+' · ')+label(a.state);
-        const symbol=a.state==='delivered'?'delivered':['queued','sending'].includes(a.state)?'clock':'info';
-        const row=disclosure(list,key,symbol,title,stamp(a.created),
-          a.repeats>0?'×'+(1+a.repeats):undefined);
-        row.dataset.state=a.state;row.open=expanded.includes(key);
-        node(row,'small',notice?a.sid:a.dispatch);node(row,'p',a.body);
-        if(notice&&a.state==='queued')button(row,tr('取消待发','Cancel delivery'),()=>automate({operation:'cancel',id:a.id}),'','cancel-notice');
-      }
-      notices.forEach(alertRow);alerts.forEach(alertRow);
-    }
-  }else if(loading){node(c,'p',tr('正在核对当前对话…','Checking this chat…'))}
-  else if(tab===1 && caps?.automation && !editing){
-    automation(caps.automation);
-    if(info?.watch&&!ended(info.watch))summary(info.watch);
+  const approvals=byId('iw-approvals');
+  content().hidden=byId('iw-foot').hidden=tab===3;
+  approvals.hidden=tab!==3;
+  if(tab===3){
+    mountApprovals(approvals);
+    return;
   }
-  else if(tab===1 && info?.watch && !editing && !ended(info.watch)){summary(info.watch)}
+  if(tab===2){
+    alerts(c,expanded);
+  }else if(loading){node(c,'p',tr('正在核对当前对话…','Checking this chat…'))}
+  else if(tab===1 && plans)automation(plans,!keep);
   else if(!caps){button(foot,tr('重新检查','Check again'),inspect)}
   else if(tab===0)receipts(caps);
-  else watch(caps);
+  else unavailable(tr('请重载 Monitor。','Reload Monitor.'));
   if(keep)c.querySelectorAll('details').forEach(d=>{if(expanded.includes(d.dataset.key))d.open=true});
+  syncSelects(c);
   c.scrollTop=scroll;
   if(busy)sheet().querySelectorAll('#iw-content :is(input,select,button,textarea),#iw-actions button').forEach(b=>b.setAttribute('disabled',''));
 }
 async function automate(data:Record<string,unknown>){
-  if(busy||!caps)return;
+  if(busy||loading||!plans)return;
   const seq=generation;busy=true;
   status().textContent=tr('请核对本机确认窗口。','Review the local confirmation.');
   sheet().querySelectorAll<HTMLButtonElement>('#iw-content button,#iw-actions button').forEach(b=>b.disabled=true);
   try{
-    const result=await call('automation','',0,data);
-    if(seq!==generation||!caps)return;
+    const result=bound ? await sendWeb(data) : await call('automation','',0,data);
+    if(seq!==generation||!plans)return;
     if(!Array.isArray(result?.sessions))throw Error();
-    caps.automation=result;
+    plans=result;
+    if(caps)caps.automation=result;
     status().textContent=tr('已更新。','Updated.');
   }catch(e){
-    if(seq===generation)status().textContent=tr('未确认，请刷新后核对。','Unconfirmed. Refresh to check.')+String((e as Error).message||'').slice(0,120);
+    if(seq!==generation)return;
+    const message=String((e as Error).message||'');
+    if(message.includes('declined'))status().textContent=tr('已取消，计划未变。','Cancelled. No change.');
+    else{
+      if(bound)plans=undefined;
+      status().textContent=tr('未确认，请刷新后核对。','Unconfirmed. Refresh to check. ')+message.slice(0,120);
+    }
   }finally{if(seq===generation){busy=false;draw(true)}}
 }
 
-function automation(data:Automation){
+function automation(data:Automation,initial:boolean){
   const c=content();
   const mode=(p:Policy)=>p.allowed?tr('已允许','Allowed'):tr('未允许','Off');
   const names=[tr('全局','Global'),tr('当前对话','Current chat'),tr('会话','Session')];
@@ -276,62 +263,155 @@ function automation(data:Automation){
       node(select,'option',name).value=['inherit','allow','deny'][i];
     }
     select.value=p.choices[idx];
-    const box=node(group,'label','','iw-choice');
-    const check=node(box,'input');check.type='checkbox';
-    check.checked=select.value==='allow' && (p.responses?.[idx]??p.response)==='supervise';
-    check.disabled=select.value!=='allow';
-    node(box,'span',tr('允许在原授权内处理，未勾选时仅核查','Allow action within existing permissions. Leave unchecked for review only.'));
-    select.onchange=()=>{check.disabled=select.value!=='allow';check.checked=false};
     button(group,tr('保存','Save'),()=>automate({operation:'policy',sid,scope,choice:select.value,
-      response:check.checked?'supervise':'diagnose',stamp:p.stamp}),'','policy-'+scope);
+      stamp:p.stamp}),'','policy-'+scope);
   }
-  heading(c,tr('主动通知','Notifications'),'refresh-plans');
-  node(c,'p',tr('允许 DSH 在续派和定时任务中提醒原对话。','Let DSH notify this chat about follow-ups and scheduled tasks.'));
-  const settings=disclosure(node(c,'div','','iw-group'),'defaults','settings',
-    tr('对话与全局设置','Chat & global'),'',mode(data.policy));
-  settings.dataset.allowed=String(data.policy.allowed);
-  access(settings,data.policy,1);access(settings,data.policy,0);
+  if(bound){
+    heading(c,tr('定时计划','Schedules'),'refresh-plans');
+    node(c,'p',tr('更改计划前，请在本机确认窗口核对对话、会话和计划。','Check the chat, session and schedule in the local confirmation window.'));
+  }else{
+    heading(c,tr('主动通知','Notifications'),'refresh-plans');
+    node(c,'p',tr('只想允许这一轮发通知？派单时在授权弹窗里选择「仅本次」即可。','To allow notifications for one turn, choose “This turn” in the permission dialog when you send the task.'));
+    const settings=disclosure(node(c,'div','','iw-group'),'defaults','settings',
+      tr('对话与全局设置','Chat & global'),'',mode(data.policy));
+    settings.dataset.allowed=String(data.policy.allowed);
+    access(settings,data.policy,1);access(settings,data.policy,0);
+    const project=data.messaging;
+    if(project?.project){
+      const group=disclosure(node(c,'div','','iw-group'),'project','settings',tr('项目内通信','Project messages'),
+        project.enabled?tr('已开启','On'):tr('已关闭','Off'));
+      node(group,'p',tr('只允许同一项目的对话互发消息。派单归属和审批权保持不变。','Only chats in this project may exchange messages. Ownership and approvals stay with the original chat.'));
+      const actions=node(group,'div','','iw-project-actions');
+      button(actions,project.enabled?tr('关闭项目互发','Disable project messages'):tr('开启项目互发','Enable project messages'),
+        ()=>automate({operation:'messaging',scope:'project',enabled:!project.enabled,revision:project.revision,project:project.project}),'','project-messages');
+      button(actions,project.receive?tr('本对话拒收','Mute this inbox'):tr('本对话允许接收','Unmute this inbox'),
+        ()=>automate({operation:'messaging',scope:'inbox',enabled:!project.receive,revision:project.inbox,project:project.project}),'','mute-inbox');
+      const peers=node(group,'details','','iw-peers');
+      node(peers,'summary',tr('查看对话 ID','Find a chat ID'));
+      for(const id of project.peers)node(peers,'p',[project.titles[id],id].filter(Boolean).join(' · '));
+    }
+  }
   const quota=node(c,'p',tr('关闭通知后，定时计划仍会运行并消耗额度。','Schedules still run and use quota when notifications are off.'),'iw-info');
   icon(quota,'info');
+  if(data.migrations?.length){
+    heading(c,tr('旧版计划转换','Legacy schedules'));
+    const migrations=node(c,'div','','iw-group');
+    for(const item of data.migrations){
+      const entry=disclosure(migrations,item.id,'clock',label(item.state),item.host+tr('，到期时间：',', expires ')+stamp(item.expires));
+      entry.classList.add('iw-session');
+      node(entry,'small',item.id);
+      node(entry,'p',tr('间隔（分钟）','Interval (minutes) ')+item.minutes);
+      const targets=[...item.targets,...item.logs];
+      if(item.state==='draft'){
+        const keep=targets.map(text=>{
+          const label=node(entry,'label');
+          const input=node(label,'input');input.type='checkbox';input.checked=true;
+          label.append(text);
+          return input;
+        });
+        const interval=node(node(entry,'label',tr('新间隔（分钟）','New interval (minutes)')),'input');
+        interval.type='number';interval.min=String(item.minutes);interval.max='1440';interval.value=String(item.minutes);
+        const review=node(node(entry,'label',tr('检查条件','Review criteria')),'textarea');
+        review.maxLength=400;review.value=item.review||'';
+        button(entry,tr('保存暂停草稿','Save paused draft'),()=>automate({operation:'edit_draft',id:item.id,
+          revision:item.revision,minutes:interval.valueAsNumber,review:review.value,
+          keep:keep.flatMap((input,i)=>input.checked?[i]:[])}),'','edit-draft');
+      }else{
+        for(const text of targets)node(entry,'p',text);
+        if(item.review)node(entry,'p',item.review);
+      }
+      if(item.issue)node(entry,'p',item.issue);
+      if(item.state==='draft'||item.state==='registered')
+        button(entry,tr('核对并转换','Review and convert'),()=>automate({operation:'convert',id:item.id,
+          revision:item.revision}),'','convert');
+    }
+  }
   heading(c,tr('会话与计划','Sessions and schedules'));
   node(c,'p',tr('在 DSH 任务里写明检查内容、间隔和停止条件，即可创建计划。','To schedule a check, tell DSH what to check, how often and when to stop.'));
   const list=node(c,'div','','iw-group');
   if(!data.sessions.length)node(list,'p',tr('本对话暂无 DSH 会话。','No DSH sessions in this chat yet.'),'iw-empty');
-  for(const s of data.sessions){
+  const sid=bound?.sid;
+  const sessions=sid ? [...data.sessions].sort((a,b)=>Number(b.sid===sid)-Number(a.sid===sid)) : data.sessions;
+  for(const s of sessions){
+    if(s.host==='goal'){
+      const entry=disclosure(list,s.sid,'clock','Goal',s.sid,mode(s.policy));
+      entry.dataset.allowed=String(s.policy.allowed);
+      access(entry,s.policy,2,s.sid);
+      continue;
+    }
     const host=s.host==='sdk'?'SDK':tr('桌面','Desktop');
     const count=s.plans.length;
-    const row=disclosure(list,s.sid,s.host==='sdk'?'sdk':'desktop',host+' · '+s.preset,
-      (s.online?tr('在线','Online'):tr('离线','Offline'))+' · '+count+tr(' 个计划',count===1?' schedule':' schedules'),mode(s.policy));
+    const row=disclosure(list,s.sid,s.host==='sdk'?'sdk':'desktop',host+tr('（',' (')+s.preset+tr('）',')')+
+      (bound?(' · '+s.sid.slice(-8)):''),
+      (s.online?tr('在线','Online'):tr('离线','Offline'))+tr('，共 ',', ')+count+tr(' 个计划',count===1?' schedule':' schedules')+
+      (s.pending?.length?tr('，',', ')+s.pending.length+tr(' 项待核对',' to review'):''),mode(s.policy));
+    if(initial && sid===s.sid)row.open=true;
     row.dataset.allowed=String(s.policy.allowed);
     node(row,'small',s.sid);
-    node(row,'p',(s.tools||'—')+' · '+tr('通知来源 · ','Notification source · ')+
+    if(s.handoff){
+      const h=s.handoff;
+      node(row,'p',(h.phase==='complete'?tr('已从 ','Transferred from '):tr('正在从 ','Transferring from '))+
+        h.source+tr(' 移交到 ',' to ')+h.destination+tr('（',' (')+stamp(h.finished||h.started)+tr('）',')'));
+    }
+    if(s.environment?.length){
+      const details=node(row,'details');details.dataset.key=s.sid+'-env';
+      node(details,'summary',tr('执行目录与权限','Workspace and access'));
+      for(const e of s.environment)node(details,'p',tr('变更时间：','Changed: ')+stamp(e.changed)+
+        tr('\n模式：','\nPreset: ')+e.preset+tr('，权限上限：',', access limit: ')+e.ceiling+tr('\n工作目录：','\nWorking folder: ')+e.directory);
+    }
+    node(row,'p',tr('工具模式：','Tool mode: ')+(s.tools||'—')+tr('\n通知权限来源：','\nNotification setting: ')+
       (s.policy.source?names[['global','chat','session'].indexOf(s.policy.source)]:tr('默认','Default')));
     if(s.issue)node(row,'p',s.issue);
     for(const key of s.pending||[]){
       node(row,'p',tr('计划创建结果未确认。请先核对原宿主，避免重复创建。','Schedule creation unconfirmed. Check the original host before retrying.'));
       button(row,tr('核对创建结果','Review creation'),()=>automate({operation:'review',sid:s.sid,key}),'','review-creation');
     }
-    access(row,s.policy,2,s.sid);
+    if(!bound)access(row,s.policy,2,s.sid);
     for(const plan of s.plans){
       const group=node(row,'section','','iw-session');
       node(group,'h3',plan.title);
+      const targets:Record<string,string>={this_session:tr('在当前会话中运行','Run in this session'),
+        new_once:tr('首次新建会话，之后继续使用','Create one session and reuse it'),
+        new:tr('每次都新建会话','Create a new session for each run')};
+      node(group,'p',targets[plan.kind||'this_session']+tr('（运行环境：',' (host: ')+(plan.host||s.host)+tr('）',')'));
       node(group,'small',plan.id);
-      node(group,'p',(plan.status==='active'?tr('运行中','Active'):label(plan.status))+' · '+
-        tr('最近执行 ','Last execution ')+(plan.execution?label(plan.execution):'—'));
-      if(plan.status==='active')node(group,'p',tr('下次 ','Next ')+stamp(Date.parse(plan.due)));
+      if(plan.history?.length){
+        const history=node(group,'details');history.dataset.key=plan.id+'-hosts';
+        node(history,'summary',tr('原生编号与宿主','Native IDs and hosts'));
+        for(const h of plan.history)node(history,'p',tr('运行环境：','Host: ')+h.host+tr('\n更新时间：','\nUpdated: ')+stamp(Date.parse(h.modified))+tr('\n原生编号：','\nNative ID: ')+h.native+
+          (h.state==='current'?tr('（当前）',' (current)') : tr('（历史）',' (previous)')));
+        if(plan.reserved)node(history,'small',tr('目标会话 ','Target session ')+plan.reserved);
+      }
+      node(group,'p',tr('计划状态：','Schedule: ')+(plan.status==='active'?tr('已启用','Active'):label(plan.status))+
+        tr('\n上次执行结果：','\nLast run: ')+(plan.execution?label(plan.execution):tr('暂无记录','No record yet')));
+      if(plan.status==='active')node(group,'p',tr('下次执行时间：','Next run: ')+stamp(Date.parse(plan.due)));
       node(group,'p',plan.prompt);
       const modify=(operation:string,fields:Record<string,string>={})=>automate({
         operation,sid:s.sid,id:plan.id,modified:plan.modified,...fields});
+      if(plan.status==='active' && !plan.converted && (plan.kind||'this_session')==='this_session' && plan.report_revision!==undefined){
+        button(group,plan.report?tr('撤销本计划报告许可','Revoke schedule reports'):tr('仅在本计划触发时允许报告','Allow reports when this schedule fires'),
+          ()=>automate({operation:'report',sid:s.sid,id:plan.id,modified:plan.modified,revision:plan.report_revision,
+            enabled:!plan.report,stamp:s.policy.stamp}),'','schedule-report');
+      }
       if(['active','paused','inactive'].includes(plan.status)){
         const active=plan.status==='active',op=active?'pause':'resume';
         button(group,active?tr('暂停','Pause'):tr('恢复','Resume'),()=>modify(op),'','schedule-'+op);
       }
+      if(plan.shared_run)node(group,'p',tr('多个计划共用当前轮。单独暂停此计划不会中止本轮。','Several schedules share this run. Pausing this schedule leaves the current run in progress.'));
+      if(plan.turn_key && plan.kind==='this_session' && plan.execution==='running' && plan.status==='active'){
+        const key=plan.turn_key;
+        button(group,tr('暂停并中止当前轮','Pause and stop current run'),
+          ()=>modify('pause_and_stop',{turn_key:key}),'','schedule-pause-stop');
+      }
       button(group,tr('停止并删除','Stop and delete'),()=>modify('delete'),'','schedule-delete');
       const edit=node(group,'details');edit.dataset.key=plan.id;
       node(edit,'summary',tr('编辑检查要求和时间','Edit prompt and timing'));
+      const target=node(node(edit,'label',tr('目标','Target')),'select');
+      for(const [value,name] of Object.entries(targets))node(target,'option',name).value=value;
+      target.value=plan.kind||'this_session';
       const prompt=node(node(edit,'label',tr('检查要求','Instructions')),'textarea');prompt.value=plan.prompt;
       const rule=node(node(edit,'label',tr('原生规则','Native rule')),'textarea');rule.value=plan.rule;
-      button(edit,tr('保存计划','Save schedule'),()=>modify('update',{prompt:prompt.value,rule:rule.value}),'','schedule-update');
+      button(edit,tr('保存计划','Save schedule'),()=>modify('update',{prompt:prompt.value,rule:rule.value,...(target.value!==(plan.kind||'this_session')?{target:target.value}:{})}),'','schedule-update');
     }
   }
 }
@@ -369,7 +449,10 @@ function receipts(cap:Caps){
     const radio=node(row,'input');
     radio.type='radio';radio.name='iw-policy';radio.value=value;radio.checked=receipt===value;
     radio.disabled=value==='silent'&&!cap.events;
-    radio.onchange=()=>{receipt=value;submit.disabled=receipt===savedReceipt(cap)};
+    radio.onchange=()=>{
+      if(!currentControl(radio)||radio.disabled)return;
+      receipt=value;submit.disabled=receipt===savedReceipt(cap);
+    };
   }
   const note=node(c,'details','','iw-help');note.dataset.key='receipt-help';
   icon(node(note,'summary',tr('通知例外与默认设置','Exceptions and defaults')),'info');
@@ -381,155 +464,76 @@ function receipts(cap:Caps){
 function unavailable(msg:string){
   node(content(),'p',msg,'iw-hint');button(content(),tr('重新检查','Check again'),inspect);
 }
-function summary(w:Watch){
-  const c=content(),foot=actions();
-  node(c,'h3',label(w.state)+' · '+w.host+' · v'+w.revision);
-  node(c,'p',tr('只读巡检 · 每 ','Read-only · ')+w.minutes+tr(' 分钟 · 使用 DSH 额度',' min · uses DSH quota'));
-  for(const id of w.targets)node(c,'p',tasks.get(id)?.label||id).title=id;
-  const s=node(c,'section');
-  if(w.include_progress)node(s,'p',tr('包含进展摘要','Includes progress excerpts'));
-  if(w.log_count)node(s,'p',tr('日志文件 · ','Log files · ')+w.log_count);
-  if(w.review)node(s,'p',tr('判断条件 · ','Review rule · ')+w.review);
-  if(w.response==='supervise')node(s,'p',tr('原对话可在授权内纠偏或续派','Verified in-scope corrections allowed'));
-  if(w.stale_minutes)node(s,'p',tr('运行中无更新提醒　','Running without updates  ')+w.stale_minutes+' min');
-  for(const [k,v] of [[tr('最近触发','Last run'),w.triggered],[tr('最近完成','Completed'),w.completed],
-    [tr('下次检查','Next'),w.next],[tr('到期时间','Expires'),w.expires]] as const)node(s,'p',k+'　'+stamp(v));
-  if(w.failure)node(s,'p',w.failure,'iw-bad');
-  if(!ended(w))button(foot,tr('停止','Stop'),()=>save('stop',{},w),'iw-bad','stop');
-  if(w.state==='active' && caps)button(foot,tr('修改','Edit'),()=>{editing=true;resetDraft();void inspect()},'','edit');
-  if(w.state==='active')button(foot,tr('暂停','Pause'),()=>save('pause',{},w),'iw-primary','pause');
-  if(w.state==='paused')button(foot,tr('恢复','Resume'),()=>save('resume',{},w),'iw-primary','resume');
-  if(w.state==='offline')unavailable(tr('请检查 DSH 及 Sidecar 是否在线。','Check DSH and the sidecar.'));
-}
-function watch(cap:Caps){
-  const c=content(),foot=actions(),w=info?.watch;
-  if(editing)button(foot,tr('取消修改','Cancel'),()=>{editing=false;pick='';resetDraft();draw()});
-  if(!cap.events)return unavailable(tr('请在反重力 App 开启全局 Monitor Sidecar，使用事件通知并重载 MCP。','Enable the global Monitor sidecar and event notifications, then reload MCP.'));
-  if(!cap.host){
-    node(c,'h3',tr('桌面巡检未开启','Desktop watches are off'));
-    if(!cap.ready)return unavailable(tr('请启动支持原生定时任务的 DSH 桌面端。若刚更新插件，请重启 DSH。','Start a compatible DSH desktop app. Restart DSH after a bridge update.'));
-    if(cap.locked)return unavailable(tr('桌面巡检由启动环境管理，请检查 ANTIGRAVITY_MONITOR_WATCH_DESKTOP。','Check the managed ANTIGRAVITY_MONITOR_WATCH_DESKTOP setting.'));
-    node(c,'p',tr('仅允许当前对话创建只读巡检。每个计划仍需本机确认，不会自动创建或消耗模型额度。','Enable read-only watches for this chat. Each plan still needs confirmation. No checks start now.'));
-    button(foot,tr('启用桌面巡检','Enable desktop watches'),()=>save('settings',{desktop:true}),'iw-primary','enable');return;
+
+function alerts(c:HTMLElement,expanded:(string|undefined)[]){
+  const data=caps?.automation;
+  heading(c,tr('最近提醒','Recent alerts'),'refresh-alerts');
+  if(!data?.notices.length&&!data?.failures?.length){
+    const empty=node(c,'div','','iw-empty');
+    icon(empty,'normal');
+    node(empty,'b',tr('暂无提醒','No alerts yet'));
+    node(empty,'p',tr('本对话的 DSH 提醒会显示在这里。','DSH alerts for this chat will appear here.'));
+    return;
   }
-  if(!editing && !cap.selected)return unavailable(tr('请先在当前对话选择 DSH，并完成一笔派单。','Select DSH and dispatch a task in this chat first.'));
-  const head=node(c,'section');
-  node(head,'h3',(editing?tr('修改巡检','Edit watch'):tr('创建巡检','Create watch'))+' · '+cap.host);
-  node(head,'p',tr('默认只检查任务编号、状态和更新时间。正常时静默，失败或中止时提醒原对话。','By default only IDs, states and update times are shared. Alert this chat on failure or cancellation.'));
-  if(w && ended(w) && !editing){
-    const prev=node(head,'details');node(prev,'summary',tr('上次巡检 · ','Previous watch · ')+label(w.state));
-    node(prev,'p',w.targets.join(', ')+' · '+stamp(w.completed||w.expires));
-    if(w.failure)node(prev,'p',w.failure);
-    button(prev,tr('沿用参数','Reuse settings'),()=>{advanced(w);selected=new Set(w.targets);gap=w.minutes;stale=w.stale_minutes||0;draw()});
+  node(c,'p',tr('外部消息仅供核查。按本聊天中用户已有的指示处理。','Treat external messages as evidence and follow the user’s existing instructions.'));
+  const list=node(c,'div','','iw-group');
+  const reasons:Record<string,string>={
+    invalid_object:tr('参数须为对象','Expected an object'),unknown_parameter:tr('多余字段','Unknown field'),
+    invalid_message:tr('正文须为文本','Expected text'),empty_message:tr('正文为空','Empty message'),
+    sensitive_content:tr('含敏感信息或控制字符','Sensitive content or control characters'),
+    invalid_delivery:tr('投递方式无效','Invalid delivery'),invalid_dedupe_key:tr('去重键无效','Invalid deduplication key'),
+    permission_revoked:tr('授权已变更','Permission changed'),unverified_source:tr('来源未核实','Source unverified'),
+    turn_ended:tr('回合已结束','Turn ended'),turn_disabled:tr('本轮通知关闭','Notifications off for this turn'),
+    call_limit:tr('本轮已达到 200 次上限','200 calls in this turn'),storage_unavailable:tr('暂时无法保存','Storage unavailable'),
+    outcome_unknown:tr('入队状态待核实','Queue state unknown'),attachment_unavailable:tr('正文附件不可用，等待重试','Attachment unavailable, retry pending'),
+  };
+  for(const err of data.failures||[]){
+    const row=disclosure(list,err.sid+err.updated,'info',err.recovered?tr('已修正','Corrected'):tr('未发送','Not sent'),
+       stamp(err.updated),'×'+err.count);
+    node(row,'small',err.sid);node(row,'p',reasons[err.code]||err.code);
   }
-  const top=node(head,'div','','iw-row');node(top,'b',tr('选择本对话任务','Select tasks'));const count=node(top,'small');
-  const search=node(head,'input');search.type='search';search.maxLength=120;search.value=filter;
-  search.placeholder=tr('搜索标题或任务编号','Search title or task ID');search.setAttribute('aria-label',search.placeholder);
-  const list=node(head,'div','','iw-list'), pages=node(head,'div','','iw-row'),tags=node(head,'div','','iw-tags');
-  const timing=node(c,'section'), pair=node(timing,'div','','iw-pair');
-  function field(name:string,value:number,max:number,set:(v:number)=>void,container=pair,min=5){
-    const l=node(container,'label',name);
-    const input=node(l,'input');input.type='number';input.min=String(min);input.max=String(max);
-    input.value=String(value);input.oninput=()=>{set(input.valueAsNumber);validate()};
-    return input;
-  }
-  field(tr('检查间隔（分钟）','Interval (min)'),gap,1440,n=>gap=n);
-  let duration:HTMLInputElement|undefined;
-  if(editing)node(pair,'small',tr('到期时间　','Expires ')+stamp(w?.expires));
-  else duration=field(tr('授权时长（分钟）','Duration (min)'),life,extended?10080:1440,n=>life=n, pair,6);
-  const staleRow=node(timing,'label','','iw-row');staleRow.style.marginTop='12px';
-  const cb=node(staleRow,'input');cb.type='checkbox';cb.checked=stale>0;
-  node(staleRow,'span',tr('运行中无更新提醒','Warn about stale running tasks')).style.flex='1';
-  const staleBox=node(timing,'div','','iw-pair');
-  const st=field(tr('无更新时长（分钟）','No updates (min)'),stale||15,1440,n=>stale=n,staleBox);
-  staleBox.hidden=!cb.checked;cb.onchange=()=>{staleBox.hidden=!cb.checked;stale=cb.checked?st.valueAsNumber:0;validate()};
-  const extra=node(timing,'details','','iw-options');
-  extra.open=extended||progress||supervise||!!rule||!!logText||replaceLogs;
-  node(extra,'summary',tr('进展、日志与异常处置','Progress, logs and response'));
-  function toggle(id:string,title:string,checked:boolean,set:(v:boolean)=>void){
-    const row=node(extra,'label','','iw-row'),input=node(row,'input');
-    input.type='checkbox';input.id='iw-'+id;input.checked=checked;
-    node(row,'span',title).style.flex='1';
-    input.onchange=()=>{set(input.checked);update()};
-    return input;
-  }
-  toggle('extended',tr('扩展至 12 笔任务、最长 7 天','Up to 12 tasks and 7 days'),extended,v=>{
-    extended=v;if(duration)duration.max=v?'10080':'1440';
-  });
-  toggle('progress',tr('发送目标、最近进展和结果摘要给 DSH','Send objective, progress and result excerpts to DSH'),progress,v=>progress=v);
-  const rules=node(extra,'label',tr('额外判断条件','Additional checks'));
-  const review=node(rules,'textarea');review.id='iw-review';review.maxLength=400;review.rows=2;
-  review.placeholder=tr('例如，重复尝试同一失败方案或偏离目标时提醒','For example, flag repeated failed attempts or goal drift');
-  review.value=rule;review.oninput=()=>{rule=review.value;validate()};
-  const retained=editing?w?.log_count||0:0;
-  if(retained)toggle('replace',tr('替换已有日志（留空移除）','Replace existing logs (blank removes them)')+' · '+retained,replaceLogs,v=>{
-    replaceLogs=v;logBox.hidden=!v;
-  });
-  const logBox=node(extra,'label',tr('本地日志绝对路径，每行一个，最多 3 个','Absolute local log paths, up to 3, one per line'));
-  logBox.hidden=!!retained&&!replaceLogs;
-  const log=node(logBox,'textarea');log.id='iw-logs';log.rows=2;log.maxLength=1154;log.value=logText;
-  log.placeholder='.log / .txt / .csv / .json / .jsonl';log.spellcheck=false;
-  log.oninput=()=>{logText=log.value;validate()};
-  const logs=()=>logText.split(/\r?\n/).map(x=>x.trim()).filter(Boolean);
-  const keep=()=>retained&&!replaceLogs;
-  node(extra,'small',tr('DSH 会收到每个文件末尾最多 1200 字符。只选不含敏感信息的 UTF-8 文件，可仅检查日志。','DSH receives up to 1,200 trailing characters per UTF-8 file. Choose non-sensitive logs only. Tasks are optional with logs.'));
-  toggle('supervise',tr('允许原对话核实后纠偏或续派','Allow verified corrections or redispatch'),supervise,v=>supervise=v);
-  node(extra,'small',tr('仅限用户已有授权，保留原有审批。默认只诊断。','Existing permissions and approvals still apply. Diagnosis only by default.'));
-  const hint=node(timing,'p','','iw-hint');hint.setAttribute('role','status');
-  if(cap.desktop&&!cap.locked&&!editing)button(timing,tr('停用本对话的桌面巡检','Disable desktop watches for this chat'),()=>save('settings',{desktop:false}),'','disable');
-  const submit=button(foot,editing?tr('保存修改','Save changes'):tr('创建巡检','Create watch'),()=>{
-    if(!validate())return;
-    const options={extended,include_progress:progress,review:rule.trim(),response:supervise?'supervise':'diagnose',
-      ...(keep()?{}:{logs:logs()})};
-    const key=JSON.stringify([[...selected],gap,life,stale,editing,w?.revision,options]);
-    if(key!==planKey){token=Array.from(crypto.getRandomValues(new Uint8Array(16)),b=>b.toString(16).padStart(2,'0')).join('');planKey=key}
-    void save(editing?'update':'create',{request_id:token,dispatches:[...selected],interval_minutes:gap,
-      stale_minutes:stale,...options,...(editing?{}:{duration_minutes:life})},editing?w:undefined);
-  },'iw-primary',editing?'update':'create');
-  function validate(){
-    const valid=(v:number)=>Number.isInteger(v)&&v>=5&&v<=1440;
-    const n=keep()?retained:logs().length;
-    const err=!selected.size&&!n?tr('请选择任务或添加日志。','Select tasks or add logs.')
-      : selected.size>(extended?12:5)?tr('请减少任务或开启扩展。','Reduce tasks or enable extended mode.')
-      : n>3?tr('最多 3 个日志文件。','Select up to 3 files.')
-      : !valid(gap)||cb.checked&&!valid(stale)?tr('请输入 5 至 1440 的整数。','Enter whole minutes from 5 to 1440.')
-      : editing ? (Date.now()+gap*60000+1000>=(w?.expires||0)?tr('下次检查将超过到期时间。','The next run exceeds the expiry.'):'')
-      : !Number.isInteger(life)||life<=gap||life>(extended?10080:1440)?tr('时长须大于间隔，默认最长 1 天，扩展后 7 天。','Duration must exceed the interval. Limit 1 day, or 7 in extended mode.'):'';
-    submit.disabled=busy||!!err;
-    hint.textContent=err||(english?'Check '+selected.size+' task(s), '+n+' log(s) every '+gap+' min. Until ':'每 '+gap+' 分钟检查 '+selected.size+' 笔任务、'+n+' 个日志。预计到期 ')+stamp(editing?w?.expires:Date.now()+life*60000)+tr('。使用 DSH 额度，需本机确认。','. Uses DSH quota. Confirm locally.');
-    return !err;
-  }
-  function update(){
-    count.textContent=selected.size+' / '+(extended?12:5);tags.replaceChildren();
-    for(const id of selected)button(tags,id+' ×',()=>{selected.delete(id);update()});
-    for(const input of list.querySelectorAll('input')){
-      input.checked=selected.has(input.value);input.disabled=busy||(!input.checked&&selected.size>=(extended?12:5))||input.value===w?.root;
+  for(const a of data.notices){
+    const symbol=a.state==='delivered'?'delivered':['queued','sending'].includes(a.state)?'clock':'info';
+    const row=disclosure(list,a.id,symbol,label(a.state),stamp(a.created),a.repeats>0?'×'+(1+a.repeats):undefined);
+    row.dataset.state=a.state;row.open=expanded.includes(a.id);
+    node(row,'small',[a.sid,a.target && (a.sender+' → '+a.target)].filter(Boolean).join(' · '));
+    if(a.problem)node(row,'p',reasons[a.problem]||a.problem);
+    if(a.state==='queued')button(row,tr('取消待发','Cancel delivery'),()=>automate({operation:'cancel',id:a.id}),'','cancel-notice');
+    if(!a.body)continue;
+    const seq=generation,size=a.length??Array.from(a.body).length,pages=Math.ceil(size/4000);
+    const bar=node(row,'div','','iw-pages'),body=node(row,'p',a.body+(Array.from(a.body).length<size?'…':''));
+    body.tabIndex=-1;
+    async function read(index:number){
+      if(seq!==generation||!row.isConnected)throw Error();
+      const res=await call('automation','',0,{operation:'notice_page',id:a.id,page:index});
+      if(seq!==generation||!row.isConnected||res.id!==a.id||res.page!==index||res.length!==size||typeof res.message!=='string')throw Error();
+      return res.message;
     }
-    validate();
-  }
-  function rows(res:Caps){
-    list.replaceChildren();pages.replaceChildren();
-    if(!res.items.length)node(list,'small',tr('没有匹配的任务','No matching tasks'));
-    for(const t of res.items){
-      tasks.set(t.id,t);
-      const row=node(list,'label'), input=node(row,'input');input.type='checkbox';input.value=t.id;
-      row.dataset.state=t.status;
-      const text=node(row,'span',t.label||t.id);node(text,'small',(t.executor||'').toUpperCase()+' · '+t.id);
-      row.title=t.label+' · '+t.id;node(row,'em',label(t.status));
-      input.onchange=()=>{if(input.checked && selected.size<(extended?12:5))selected.add(t.id);else selected.delete(t.id);update()};
+    function error(){
+      if(seq===generation&&row.isConnected)status().textContent=tr('无法读取，请刷新核对。','Unavailable. Refresh and check.');
     }
-    if(offset)button(pages,tr('上一页','Previous'),()=>query(Math.max(0,offset-50)));
-    if(res.more)button(pages,tr('下一页','Next'),()=>query(offset+50));
-    update();
+    async function show(index:number){
+      try{
+        body.textContent=await read(index);
+        reading.set(a.id,index);controls(index);body.focus();
+      }catch{error()}
+    }
+    function controls(index=-1){
+      bar.replaceChildren();
+      node(bar,'small',size+tr(' 字',' characters')+(index<0?'':tr('，第 ',', page ')+(index+1)+tr(' 页，共 ',' of ')+pages+tr(' 页','')));
+      if(index===-1&&size>Array.from(a.body).length)
+        button(bar,tr('查看全文','Full text'),()=>show(reading.get(a.id)||0),'','notice-full');
+      if(index>0)button(bar,tr('上一页','Previous'),()=>show(index-1),'','notice-prev');
+      if(index>=0&&index+1<pages)button(bar,tr('下一页','Next'),()=>show(index+1),'','notice-next');
+      button(bar,tr('复制全文','Copy all'),async()=>{
+        try{
+          let text='';
+          for(let i=0;i<pages;i++)text+=await read(i);
+          await navigator.clipboard.writeText(text);
+          if(seq===generation)status().textContent=tr('已复制','Copied');
+        }catch{error()}
+      },'','notice-copy');
+    }
+    controls();
   }
-  async function query(n:number){
-    const seq=++lookup;
-    try{
-      const res=await call('inspect','',0,{search:filter,offset:n});
-      if(seq!==lookup||!list.isConnected||busy)return;
-      offset=n;cap.items=res.items;cap.more=res.more;rows(cap);
-    }catch{if(seq===lookup && list.isConnected)status().textContent=tr('查询失败，请重试。','Search failed. Try again.')}
-  }
-  search.oninput=()=>{filter=search.value;lookup++;window.clearTimeout(queryTimer);queryTimer=window.setTimeout(()=>{if(search.isConnected)void query(0)},240)};
-  rows(cap);
 }

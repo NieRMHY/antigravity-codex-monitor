@@ -159,13 +159,13 @@ def _relay(root, pending, reader_root, view):
                     arguments = params.get("arguments") or {}
                     # Legacy entry points can still handle their own reads
                     # before the first replacement. Never admit a new launch.
-                    writes = {"continue_monitor_dispatch", "confirm_monitor_dispatch", "set_monitor_executor",
+                    writes = {"control_session_access", "open_codex_monitor_batch", "continue_monitor_dispatch", "confirm_monitor_dispatch", "set_monitor_executor",
                               "steer_monitor_dispatch", "reply_to_monitor_question", "approve_dsh_action"}
                     if (pending(root) and msg.get("method") == "tools/call" and
                             (params.get("name") == "open_codex_monitor" and (not isinstance(arguments, dict) or any(
                                 arguments.get(k) for k in ("prompt", "followup_mode")))
                              or params.get("name") in writes or view and params.get("name") not in {
-                                "get_codex_state", "get_dispatch_status", "get_monitor_events",
+                                "get_codex_state", "get_dispatch_status", "read_session", "get_monitor_events",
                                 "get_monitor_text", "open_codex_monitor", "check_monitor_update"})):
                         _reject(token, -32000, "Monitor recovery in progress. History is read-only.")
                         continue

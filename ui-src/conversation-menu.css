@@ -20,6 +20,10 @@
   box-shadow: 0 7px 23px #15130f22, 0 2px 4px #15130f0c;
 }
 #conversation-menu [role="separator"] { height: 1px; margin: 4px 7px; background: var(--border); }
+#task-info {
+  white-space:pre-wrap; overflow-wrap:anywhere; width:min(320px, calc(100vw - 48px));
+  margin:3px 7px; font:12px/1.45 var(--sans); color:var(--ink-2); user-select:text;
+}
 #conversation-menu button[hidden], #conversation-menu [role="separator"][hidden] { display: none; }
 #conversation-menu button { width: 100%; min-height: 36px; display: flex; gap: 9px; align-items: center; padding: 7px 10px; cursor: pointer;
   color: var(--ink); background: transparent; border: 0; border-radius: 9px; font: 13px/1.4 var(--sans); }
@@ -30,6 +34,9 @@
 #conversation-menu :is([data-menu-delete],[data-menu-stop]):enabled:hover { background: var(--crimson-soft); }
 #conversation-menu button:disabled { color: var(--ink-2); opacity: .55; cursor: default; }
 #conversation-menu [data-stop-error] { max-width: 230px; margin: 4px 10px; color: var(--crimson); font-size: 12px; }
+.schedule-stop-hint { font: 12px/1.5 var(--sans); color:var(--ink-2); overflow-wrap:anywhere; }
+#schedule-stop-hint { margin: 0 10px 5px 34px; max-width: 190px; }
+[data-schedule-stop] { min-height: 30px; max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
 #conversation-menu svg { width: 15px; height: 15px; }
 #delete-dialog { box-sizing: border-box; width: min(354px,calc(100% - 28px)); max-height: calc(100% - 28px);
   padding: 23px; overflow: auto; color: var(--ink); background: var(--surface); border: 1px solid var(--border);

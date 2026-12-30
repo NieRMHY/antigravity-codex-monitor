@@ -4,6 +4,7 @@ export function wireDeckSize(expand: () => void) {
   const list = document.getElementById('multi-deck-list')!;
   const grip = document.getElementById('mt-divider')!;
   const feed = document.getElementById('chat-scroll')!;
+  const branches = document.getElementById('branch-dock');
   if (!deck || !list || !feed || !grip) return;
   let desired = 0,
     lastKey = '',
@@ -20,10 +21,13 @@ export function wireDeckSize(expand: () => void) {
         desired = 0;
       }
     }
-    const available = list.clientHeight + feed.clientHeight;
+    const available = list.clientHeight + (feed.clientHeight || branches?.clientHeight || 0);
     const maximum = Math.max(56, Math.floor(available - Math.min(190, available * 0.56)));
     const target = Math.min(maximum, Math.max(56, desired || Math.min(360, available * 0.48)));
-    deck.style.setProperty('--deck-height', Math.round(target) + 'px');
+    const nextHeight = Math.round(target) + 'px';
+    if (deck.style.getPropertyValue('--deck-height') !== nextHeight) {
+      deck.style.setProperty('--deck-height', nextHeight);
+    }
     grip.setAttribute('aria-valuemax', String(maximum));
     grip.setAttribute('aria-valuenow', String(Math.round(target)));
     if (remember) {
@@ -66,9 +70,20 @@ export function wireDeckSize(expand: () => void) {
     } catch {}
     size();
   });
-  const observer = new ResizeObserver(() => size());
+  // The pager can wrap when a page adds the "locate" button. Resizing
+  // the observed list during delivery would invalidate the feed again.
+  let frame: number | undefined;
+  function scheduleSize() {
+    if (frame !== undefined) return;
+    frame = requestAnimationFrame(() => {
+      frame = undefined;
+      size();
+    });
+  }
+  const observer = new ResizeObserver(scheduleSize);
   observer.observe(feed);
+  if (branches) observer.observe(branches);
   observer.observe(list);
-  window.addEventListener('resize', () => size());
+  window.addEventListener('resize', scheduleSize);
   size();
 }

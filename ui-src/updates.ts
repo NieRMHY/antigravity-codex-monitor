@@ -1,3 +1,4 @@
+import { wireToolLoading } from './tool-loading';
 import { language, tr } from './language';
 type Notice = {from_version: string; to_version: string; message: string; message_key?: string};
 type Channel = 'monitor' | 'cli';
@@ -10,6 +11,8 @@ type CliStatus = {
 };
 export type UpdateState = {
   installed_version: string;
+  tool_loading?: {status: string; mode?: string; eager?: string[]; lazy?: string[]; disabled?: string[];
+    undo_available?: boolean; migrated?: boolean};
   cli?: CliStatus;
   latest_release_version?: string;
   available_version?: string;
@@ -44,6 +47,7 @@ export function wireUpdates(call: Call) {
   const migrationBody = document.getElementById('major-message')!;
   const dismiss = document.getElementById('major-dismiss') as HTMLButtonElement;
   const checkButtons = ['check-update-btn', 'menu-check-update'].map(id => document.getElementById(id) as HTMLButtonElement);
+  const tools = wireToolLoading();
   let state: UpdateState = {installed_version: ''};
   let actionError = '';
   let toastTimer = 0;
@@ -97,11 +101,11 @@ export function wireUpdates(call: Call) {
       ? tr("使用 ChatGPT 登录时，GPT-6.3 Astra 需要 Codex CLI {0} 或更高版本。", cli.minimum) : '';
     document.getElementById('cli-warning')!.textContent = cli.below_minimum
       ? tr("当前版本为 {0}，请先升级再使用 GPT-6.3 Astra。", cli.current) : '';
-    document.getElementById('cli-active')!.textContent = 'Monitor · ' + (cli.current || tr("未检测到"))
-      + (cli.monitor_update ? ' → ' + cli.latest : '');
+    const versionText = (version: string, available: boolean) => !version ? tr("未检测到")
+      : available && cli.latest ? tr("{0}，可更新到 {1}", version, cli.latest) : version;
+    document.getElementById('cli-active')!.textContent = tr("Monitor 使用的版本：{0}", versionText(cli.current, cli.monitor_update));
     const terminal = document.getElementById('cli-terminal')!;
-    terminal.textContent = tr("终端默认") + ' · ' + (cli.terminal || tr("未检测到"))
-      + (cli.terminal_update ? ' → ' + cli.latest : '');
+    terminal.textContent = tr("终端默认版本：{0}", versionText(cli.terminal, cli.terminal_update));
     terminal.title = cli.terminal_path;
     const details = [];
     if (!cli.latest) details.push(tr("暂时无法获取 CLI 最新版本。"));
@@ -202,20 +206,21 @@ export function wireUpdates(call: Call) {
     const notice = state.upgrade_notice;
     migration.hidden = !notice;
     if (notice) {
-      migrationTitle.textContent = tr("大版本更新 · v") + notice.from_version + ' → v' + notice.to_version;
+      migrationTitle.textContent = tr("Monitor 已从 v{0} 升级到 v{1}", notice.from_version, notice.to_version);
       migrationBody.textContent = tr(notice.message_key || notice.message);
     }
     const available = state.available_version;
     bar.hidden = !actionError && !state.reload_required && !waiting && !installing;
     const reload = state.runtime_error === 'conflict'
-      ? [state.runtime_file, tr("更新恢复遇到冲突，已暂停派单。请使用完整安装包强制重装，冲突文件会先备份。")].filter(Boolean).join(" · ")
+      ? tr("恢复更新时发现文件冲突，已暂停派单。请用完整安装包强制重装，安装程序会先备份冲突文件。")
+        + (state.runtime_file ? tr("冲突文件：{0}", state.runtime_file) : '')
       : state.runtime_error === 'recovering'
-      ? tr("更新等待任务结束或文件解锁，期间可查看历史。")
+      ? tr("任务结束或文件解除占用后，更新会自动继续。你可以先查看历史记录。")
       : state.runtime_error === 'manifest'
       ? tr("无法验证 plugin.json，已暂停新派单。请修复插件清单。")
       : state.runtime_error === 'files'
         ? tr("无法读取运行文件，已暂停新派单。请检查安装目录。")
-        : tr("已安装 v{0}。此面板仍连接升级前的服务。", state.installed_version);
+        : tr("已安装 v{0}，当前面板仍在使用旧版。请重新加载 Monitor 插件，再打开面板。", state.installed_version);
     message.textContent = installing ? tr("正在下载、安装并验证新版…")
       : waiting ? tr("任务还在运行。完成后将更新到 v{0}，等待期间请保持面板打开。", waiting)
       : state.reload_required ? reload : actionError;
@@ -422,7 +427,8 @@ export function wireUpdates(call: Call) {
   });
   window.addEventListener('pagehide', cancelWaiting);
   return {cancelWaiting, showHint: showCheckToast,
-    runtime(next: Pick<UpdateState, 'installed_version' | 'reload_required' | 'runtime_error' | 'runtime_file'>) {
+    runtime(next: Pick<UpdateState, 'installed_version' | 'reload_required' | 'runtime_error' | 'runtime_file' | 'tool_loading'>) {
+      tools.update(next.tool_loading);
       if (installing || (!next.installed_version && !next.runtime_error)) return;
       const changed = !!next.reload_required !== !!state.reload_required || next.runtime_error !== state.runtime_error || next.runtime_file !== state.runtime_file;
       if (!changed && next.installed_version === state.installed_version) return;
@@ -444,6 +450,7 @@ export function wireUpdates(call: Call) {
     drawBadge();
     refreshLocalStatus();
   }, dispose() { window.clearInterval(timer); cancelWaiting(); }, redraw() {
+    tools.redraw();
     draw();
     if (dialog.open) { offerPending = true; showOffer(); }
   }, opened() { if (Date.now() - lastCheck >= 60000) void check(); }};

@@ -55,6 +55,48 @@ class MessagesHandler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
 
+@unittest.skipUnless(shutil.which("node"), "requires Node")
+class DesktopRegistration(unittest.TestCase):
+    def test_cached_blank_only_refreshes_from_matching_persisted_turn(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, DSH_HOME=tmp):
+            project = Path(tmp).resolve() / "project"
+            project.mkdir()
+            for kind in ("ready", "blank", "repair", "different", "subagent", "filtered"):
+                dsh_groups.enqueue("session-" + kind, project, "Title")
+            script = r"""
+import assert from 'node:assert/strict';
+import {readdir} from 'node:fs/promises';
+import {join} from 'node:path';
+import {apply} from './scripts/dsh-workspaces.mjs';
+const home=process.env.DSH_HOME;
+const folder=join(home,'antigravity-monitor','pending');
+const items=(await readdir(folder)).map(file=>({sessionId:file.slice(0,-5),cwd:join(home,'project'),blank:true}));
+let releases=0,cleanup;
+const query={ async observeSession(id) {
+  return {source:'prepared',header:{id:id==='session-different'?'other':id,
+    origin:id==='session-subagent'?'subagent':'root'},inheritedEventCount:0,
+    persistedEventCount:id==='session-repair'?0:1,events:[{type:id==='session-blank'?'session/start':'turn/start'}],
+    [Symbol.dispose](){releases++}};
+}};
+const workspace={id:'workspace',sessionIds:[],async attachSession(id){
+  if(id!=='session-filtered')this.sessionIds.push(id);
+}};
+const rows=[];
+await apply({get:name=>name==='sessionQuery'?query:undefined,
+  sessionController:{list:async()=>({items})},workspaceRegistry:{resolveByPath:async()=>workspace},
+  effect(fn){cleanup=fn()},emit(name,row){rows.push(row)}});
+cleanup();
+assert.equal(releases,items.length);
+assert.deepEqual(workspace.sessionIds,['session-ready']);
+assert.deepEqual(rows.map(row=>[row.sessionId,row.blank]),[['session-ready',false]]);
+assert.deepEqual((await readdir(folder)).sort(),
+  items.filter(item=>item.sessionId!=='session-ready').map(item=>item.sessionId+'.json').sort());
+"""
+            subprocess.run([shutil.which("node"), "--input-type=module", "-"], input=script,
+                capture_output=True, encoding="utf8", cwd=Path(__file__).resolve().parents[1] / "plugin",
+                check=True, timeout=12)
+
+
 class LongSessionTests(unittest.TestCase):
     def test_long_native_log_is_read_and_export_stays_in_turn(self):
         import session_export
@@ -154,14 +196,23 @@ export function apply(ctx) {
                             second = new_trace["session_id"]
                             self.assertNotEqual(second, session)
                             pending = dsh_groups.home() / "antigravity-monitor/pending"
-                            deadline = time.monotonic() + 20
-                            while (pending / (second + ".json")).exists() and time.monotonic() < deadline:
-                                time.sleep(0.2)
                             state_file = dsh_groups.home() / "storages/workspace.json"
-                            def workspaces():
-                                return json.loads(state_file.read_text("utf8"))["tables"]["workspaces"]
-                            wid = next(key for key, group in workspaces().items() if second in group["sessionIds"])
-                            self.assertEqual(workspaces()[wid]["title"], project.name)
+                            deadline = time.monotonic() + 20
+                            wid = None
+                            while time.monotonic() < deadline and host.poll() is None:
+                                if state_file.is_file() and not (pending / (second + ".json")).exists():
+                                    groups = json.loads(state_file.read_text("utf8"))["tables"]["workspaces"]
+                                    wid = next((key for key, group in groups.items() if second in group["sessionIds"]), None)
+                                    if wid is not None:
+                                        break
+                                time.sleep(.2)
+                            if wid is None:
+                                (project / "stop").touch()
+                                _, reason = host.communicate(timeout=5)
+                                self.fail("Missing desktop membership. Pending: "
+                                    + str([item.name for item in pending.glob("*.json")])
+                                    + " / " + reason.decode("utf8", "replace")[-1200:])
+                            self.assertEqual(groups[wid]["title"], project.name)
                             dsh_groups.request_title(wid, project.name, "派单校验 🌲")
                             deadline = time.monotonic() + 12
                             while list(pending.glob("name-*.json")) and time.monotonic() < deadline:
@@ -182,7 +233,19 @@ export function apply(ctx) {
                     registry = json.loads((dsh_groups.home() / "storages/workspace.json").read_text("utf8"))
                     groups = [group for group in registry["tables"]["workspaces"].values() if session in group["sessionIds"]]
                     self.assertEqual([g["title"] for g in groups], ["派单校验 🌲"])
-                    self.assertTrue(project.samefile(groups[0]["path"]))
+                    group = groups[0]
+                    if "defaultEnvironmentId" in group:
+                        env = registry["tables"]["environments"][group["defaultEnvironmentId"]]
+                        primary = env["resources"][0]
+                        self.assertEqual(primary["kind"], "dir")
+                        directory = primary["path"]
+                    else:
+                        directory = group["path"]
+                    self.assertTrue(project.samefile(directory))
+                    import dsh_options
+                    listed = next(g for g in dsh_options.groups() if g["id"] == wid)
+                    self.assertEqual(listed["title"], group["title"])
+                    self.assertTrue(project.samefile(listed["path"]))
                     self.assertIn(second, groups[0]["sessionIds"], stderr.decode("utf8", "replace"))
                     self.assertEqual(list(pending.glob("*.json")), [])
             finally:

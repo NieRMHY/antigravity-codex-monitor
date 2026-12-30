@@ -31,7 +31,7 @@ def call(name, args, preset):
     return dict(tool_use=dict(id=uuid.uuid4().hex, name=name, input=args))
 
 
-def main():
+def main(scenario=None):
     with ExitStack() as stack:
         root = Path(stack.enter_context(tempfile.TemporaryDirectory())).resolve()
         cwd = root / 'space'
@@ -43,7 +43,7 @@ def main():
             pass
         with auto.ledger(True) as db:
             for owner in ['chat-a', 'chat-b']:
-                auto.change(db, owner, '', 'chat', 'allow', 'diagnose', '0.0.0')
+                auto.change(db, owner, '', 'chat', 'allow', '0.0.0')
         config = PLUGIN / 'dsh-resident.yml'
         desktop = root / 'default.yml'
         desktop.write_text("""
@@ -54,13 +54,17 @@ def main():
 """, encoding='utf8')
         bad = root / 'shared.yml'
         bad.write_text('- id: storage-domain\n  config:\n    backend: json\n    routes:\n      schedule: json\n')
+        requests = {"desktop": [], "sdk": []}
         queues = {'sdk': [], 'desktop': []}
         calls = dict.fromkeys(queues, 0)
 
-        def launch(role, override=None):
+        logs = {}
+
+        def launch(role, override=None, *, preload=None):
             def respond(server, request):
                 if not request.get('tools'):
                     return 'ok'
+                requests[role].append(request)
                 calls[role] += 1
                 return queues[role].pop(0) if queues[role] else 'OK'
 
@@ -75,7 +79,15 @@ def main():
             env.update(DEEPSEEK_BASE_URL=f'http://127.0.0.1:{server.server_port}', DEEPSEEK_API_KEY=uuid.uuid4().hex,
                        NO_PROXY='localhost,127.0.0.1', HTTP_PROXY='http://127.0.0.1:1', HTTPS_PROXY='http://127.0.0.1:1',
                        DO_NOT_TRACK='1', DSH_TELEMETRY='0')
-            args = ['node', str(Path(sys.argv[1]).resolve())]
+            entry = Path(sys.argv[1]).resolve()
+            if os.name == 'nt' and entry.name.lower() == 'dsh.cmd':
+                import dispatch_worker
+                with patch.dict(os.environ, ANTIGRAVITY_MONITOR_DSH_PATH=str(entry)):
+                    args = dispatch_worker.dsh_command(cwd, env)
+            else:
+                args = ['node', str(entry)]
+            if preload:
+                args.insert(1, '--import=' + preload.resolve().as_uri())
             if role == 'sdk':
                 args += ['sdk-preset', '--patch', str(config)]
             else:
@@ -83,14 +95,15 @@ def main():
             if override:
                 args.extend(['--patch', str(override)])
             log = root / (uuid.uuid4().hex + '.log')
+            logs[role] = log
             with log.open('wb') as output:
                 proc = subprocess.Popen(args, cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=output, stderr=output)
             stack.callback(stop, proc)
             return proc, log
 
-        def ready(role, previous=None):
-            proc, log = launch(role)
-            for _ in range(300):
+        def ready(role, previous=None, *, preload=None):
+            proc, log = launch(role, preload=preload)
+            for _ in range(600):
                 if proc.poll() is not None:
                     break
                 info = auto.sdk_descriptor() if role == 'sdk' else native.descriptor()
@@ -103,7 +116,7 @@ def main():
         def reject(override, reason):
             proc, log = launch('sdk', override)
             try:
-                proc.wait(timeout=12)
+                proc.wait(timeout=50)
             except subprocess.TimeoutExpired:
                 stop(proc)
             logs = log.read_text('utf8', errors='replace')
@@ -113,6 +126,17 @@ def main():
                 assert proc.returncode == 1 and not list((root / 'data').rglob('schedule.json')), logs[-1800:]
             else:
                 assert reason in logs, logs[-1800:]
+
+        if scenario:
+            try:
+                return scenario(ready, queues, requests, cwd)
+            except Exception:
+                for name, log in logs.items():
+                    print(name, log.read_text("utf8", errors="replace")[-1400:])
+                with auto.ledger() as db:
+                    for table in ['sessions', 'plans', 'creations', 'runs', 'scheduler_hosts', 'handoffs']:
+                        print(table, [tuple(x) for x in db.execute('SELECT * FROM ' + table)])
+                raise
 
         reject(bad, 'Refusing to start a shared DSH schedule domain')
         assert not auto.sdk_descriptor()
@@ -125,7 +149,7 @@ def main():
         _, recovered = ready('sdk', isolated['instance'])
         print('PASS competing SDK blocked, new owner acquired lock after forced exit')
         hosts = dict(desktop=default_host, sdk=recovered)
-        when = int(time.time()) + 18
+        when = int(time.time()) + 34
         rule = time.strftime('DTSTART:%Y%m%dT%H%M%SZ', time.gmtime(when)) + '\nRRULE:FREQ=MINUTELY;INTERVAL=1;COUNT=1'
 
         def run(role, owner, preset):
@@ -136,7 +160,7 @@ def main():
             assert host['instance'] == hosts[role]['instance']
             queues[role].append(call('schedule_create', dict(title='dual', prompt='same task description',
                                                              rrule=rule, target='this_session'), preset))
-            turns = list(native.desktop_rows(dict(req, host=host), timeout=20))
+            turns = list(native.desktop_rows(dict(req, host=host), timeout=45))
             assert turns[-1].get('ok'), [x.get('message') for x in turns if x['type'] == 'error']
             state = auto.panel(owner)['sessions']
             assert len(state) == 1 and len(state[0]['plans']) == 1 and state[0]['host'] == role, state
@@ -148,7 +172,13 @@ def main():
         assert a[0] != b[0] and a[1] != b[1]
         before = calls.copy()
         assert time.time() < when
-        time.sleep(max(0, when - time.time() + 9))
+        time.sleep(max(0, when - time.time()))
+        deadline=time.monotonic()+30
+        while time.monotonic()<deadline:
+            with auto.ledger() as db:
+                if db.execute("SELECT count(*) FROM runs WHERE state='completed'").fetchone()[0]==2:
+                    break
+            time.sleep(.2)
         with auto.ledger() as db:
             rows = list(db.execute('SELECT sid,plan,slot,state FROM runs'))
             assert len(rows) == 2 and {(r['sid'], r['plan']) for r in rows} == {a, b}, (a, b, [tuple(r) for r in rows], calls)

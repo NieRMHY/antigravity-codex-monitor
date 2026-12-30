@@ -20,4 +20,10 @@ if __name__ == "__main__":
         return native_popen(args, **kwargs)
 
     subprocess.Popen = launch
-    dispatch_worker.main(*sys.argv[1:])
+    # Emit the worker stacks before the parent loses diagnostics on timeout.
+    import faulthandler
+    faulthandler.dump_traceback_later(15)
+    try:
+        dispatch_worker.main(*sys.argv[1:])
+    finally:
+        faulthandler.cancel_dump_traceback_later()

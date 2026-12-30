@@ -7,6 +7,7 @@ from functools import lru_cache
 from pathlib import Path
 
 from codex_paths import dsh_home
+from mcp_input import continuation_id, decode_object, unpack_native
 
 try:
     from compression import zstd
@@ -45,27 +46,51 @@ def signature(path):
         return None
 
 
-def _dispatch_id(call):
-    if not isinstance(call, dict):
-        return None
-    args = call.get("args")
-    if not isinstance(args, dict):
-        return None
+def _dispatch_ids(call, conversation=""):
+    if not isinstance(call, dict) or not isinstance(call.get("args"), dict):
+        return ()
+    args = call["args"]
     name = call.get("name", "")
-    if name == "call_mcp_tool":
-        if str(args.get("ToolName", "")).strip('"') != "open_codex_monitor":
-            return None
-        if "codex-monitor" not in str(args.get("ServerName", "")).replace("_", "-"):
-            return None
-        args = args.get("Arguments")
-    elif name != "open_codex_monitor" and not str(name).endswith("_open_codex_monitor"):
-        return None
-    if isinstance(args, str):
-        try:
-            args = json.loads(args)
-        except ValueError:
-            return None
-    return args.get("dispatch_id") if isinstance(args, dict) and args.get("prompt") else None
+    tools = ("open_codex_monitor", "open_codex_monitor_batch", "continue_monitor_dispatch")
+    try:
+        if name == "call_mcp_tool":
+            tool = str(args.get("ToolName", "")).strip('"')
+            if tool not in tools or "codex-monitor" not in str(args.get("ServerName", "")).replace("_", "-"):
+                return ()
+            args = args.get("Arguments")
+            if isinstance(args, str):
+                args = decode_object(args)
+        else:
+            tool = next((t for t in tools if name == t or str(name).endswith("_"+t)), None)
+            if not tool:
+                return ()
+            if "Arguments" in args:
+                args = unpack_native({k: v for k, v in args.items() if k != "toolSummary"})
+    except (ValueError, RecursionError):
+        return ()
+    if not isinstance(args, dict):
+        return ()
+    if tool == "continue_monitor_dispatch":
+        if not args.get("reply") or not args.get("parent_dispatch_id") or args.get("origin") == "panel":
+            return ()
+        child = args.get("dispatch_id")
+        if not child:
+            import dsh_alerts
+            try:
+                alerts = dsh_alerts.options(args.get("receipt_policy"), args.get("notify_mode"))
+                child = continuation_id({"conversation_id": conversation, **args}, alerts)
+            except (ValueError, TypeError, RecursionError):
+                return ()
+        return (child,) if isinstance(child, str) and child != args["parent_dispatch_id"] else ()
+    items = args.get("tasks") if tool == "open_codex_monitor_batch" else [args]
+    if not isinstance(items, list) or len(items) > 50:
+        return ()
+    return tuple(t["dispatch_id"] for t in items if isinstance(t, dict) and t.get("prompt")
+                 and isinstance(t.get("dispatch_id"), str))
+
+
+def _dispatch_id(call):
+    return next(iter(_dispatch_ids(call)), None)
 
 
 @lru_cache(maxsize=24)
@@ -74,7 +99,7 @@ def _transcript(path, stamp):
     try:
         with path.open(encoding="utf-8") as stream:
             for line in stream:
-                if "open_codex_monitor" not in line:
+                if "open_codex_monitor" not in line and "continue_monitor_dispatch" not in line:
                     continue
                 try:
                     rec = json.loads(line)
@@ -83,8 +108,7 @@ def _transcript(path, stamp):
                 if not isinstance(rec, dict) or not isinstance(rec.get("model"), str):
                     continue
                 for call in rec.get("tool_calls") or ():
-                    did = _dispatch_id(call)
-                    if isinstance(did, str):
+                    for did in _dispatch_ids(call, path.parents[2].name):
                         try:
                             ts = datetime.fromisoformat(rec["created_at"].replace("Z", "+00:00")).timestamp() * 1000
                         except (ValueError, KeyError, AttributeError, OSError, OverflowError):
@@ -121,7 +145,8 @@ def dispatcher(job):
 def _dsh_turns(path, stamp):
     """Associate request headers with native turns, including an inherited header on resume."""
     turns = []
-    model = effort = display = ""
+    model = effort = display = provider = ""
+    fresh = False
     try:
         opener = zstd.open if path.suffix == ".zstd" else open
         with opener(path, "rt", encoding="utf-8") as stream:
@@ -135,20 +160,34 @@ def _dsh_turns(path, stamp):
                 kind = rec.get("type")
                 data = rec.get("data")
                 if kind == "turn/start" and isinstance(rec.get("time"), (int, float)):
-                    turns.append([rec["time"], "", "", "", None])
-                elif kind == "request/header" and isinstance(data, dict):
-                    header = data.get("header")
+                    turns.append([rec["time"], model, effort, display, None, bool(model and not fresh)])
+                    fresh = False
+                elif kind in ("request/header", "model/selection") and isinstance(data, dict):
+                    header = data.get("header") if kind == "request/header" else {"config": data}
                     config = header.get("config") if isinstance(header, dict) else None
                     if not isinstance(config, dict):
                         continue
+                    provider = config.get("provider", "")
                     model, effort = config.get("model", ""), config.get("reasoningEffort", "")
                     display = config.get("modelDisplayName") or (
                         DSH_MODEL_NAMES.get(model, "") if config.get("provider") in ("deepseek-official", "deepseek-account") else "")
-                    if turns:
+                    # A selection between turns belongs to the following request.
+                    # A request header is authoritative for the current turn.
+                    if kind == "model/selection" or not turns:
+                        fresh = True
+                    else:
                         turns[-1][1:4] = [model, effort, display]
+                        turns[-1][5] = fresh = False
                 elif kind == "request/context" and turns and isinstance(data, dict):
                     active = data.get("model") or model
-                    turns[-1][1:4] = [active, effort, display if active == model else ""]
+                    if active != model or data.get("provider", provider) != provider:
+                        model, provider = active, data.get("provider", "")
+                        effort = display = ""
+                        turns[-1][5] = False
+                    if data.get("reasoningEffort"):
+                        effort = data["reasoningEffort"]
+                        turns[-1][5] = False
+                    turns[-1][1:4] = [model, effort, display]
                 elif kind == "assistant/message" and turns and isinstance(data, dict):
                     usage = data.get("usage")
                     if not isinstance(usage, dict):
@@ -200,6 +239,10 @@ def dsh_paths(sid):
 
 
 def dsh(job, trace):
+    return dsh_details(job, trace)[:4]
+
+
+def dsh_details(job, trace):
     for path in dsh_paths(trace.get("session_id")):
         if path.suffix not in (".jsonl", ".zstd") or (path.suffix == ".zstd" and zstd is None):
             continue
@@ -211,7 +254,7 @@ def dsh(job, trace):
                    (job["status"] == "running" or row[0] <= (end or job["updated"]))]
         if not matches:
             continue
-        _, model, effort, display, usage = matches[0]
+        _, model, effort, display, usage, inherited = matches[0]
         if trace.get("goal"):
             # Count automatic rounds in this dispatch, excluding later resumes.
             counts = [row[4] for row in matches if row[4] is not None]
@@ -219,8 +262,8 @@ def dsh(job, trace):
                 usage = {"scope": "turn", **{
                     key: sum(item[key] for item in counts) for key in ("input", "cached", "output", "total")
                     if all(key in item for item in counts)}}
-        return (*tuple(v if isinstance(v, str) else "" for v in (model, effort, display)), usage)
-    return "", "", "", None
+        return (*tuple(v if isinstance(v, str) else "" for v in (model, effort, display)), usage, inherited)
+    return "", "", "", None, False
 
 
 def labels(job, trace):
@@ -232,9 +275,16 @@ def labels(job, trace):
     if job["executor"] == "dsh":
         model, effort = trace.get("model", ""), trace.get("effort", "")
         display = trace.get("model_display", "")
-        logged_model, logged_effort, logged_display, usage = dsh(job, trace)
-        model, effort = logged_model or model, logged_effort or effort
-        display = logged_display or display
+        logged_model, logged_effort, logged_display, usage, inherited = dsh_details(job, trace)
+        if logged_model and not (inherited and model and not trace.get("model_inherited")):
+            if logged_model != model or trace.get("model_inherited"):
+                effort = display = ""
+            model, effort = logged_model, logged_effort or effort
+            display = logged_display or display
+            if inherited:
+                result["model_inherited"] = True
+        elif trace.get("model_inherited"):
+            result["model_inherited"] = True
         if usage is not None:
             result["tokens"] = usage
         result.update(model=model, model_display=display, effort=effort)

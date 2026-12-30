@@ -57,7 +57,6 @@
     min-height: 32px;
   }
 }
-#workspace-dialog,
 #dispatch-tools {
   max-height: calc(100% - 20px);
   overflow-y: auto;
@@ -223,7 +222,7 @@
   padding: 18px clamp(16px, 4vw, 24px) 16px;
   border-radius: 18px;
 }
-#dispatch-tools .choice-later {
+.choice-head .choice-later {
   display: grid;
   place-items: center;
   width: 30px;
@@ -231,7 +230,7 @@
   padding: 0;
   margin-right: -6px;
 }
-#dispatch-tools .choice-later:hover { background: var(--surface-warm); }
+.choice-head .choice-later:hover { background: var(--surface-warm); }
 #dispatch-tools:has(.dsh-form) .choice-head { margin-bottom: 14px; }
 #dispatch-tools:has(#dsh-tabs:not([hidden])) .choice-head { margin-bottom: 8px; }
 #tools-body .dsh-form { gap: 0; }
@@ -265,7 +264,14 @@
   background: currentColor;
   border-radius: 2px;
 }
-.dsh-pages { align-content: start; padding-bottom: 6px; }
+/* The settings form is a grid. Native session pagination uses .dsh-reader-pages. */
+.dsh-pages { align-content: start; grid-auto-rows: max-content; padding-bottom: 6px; }
+#dispatch-tools:has(#dsh-tabs:not([hidden]) #tab-execution[aria-selected=true]) {
+  --tab-offset: clamp(10px, var(--dsh-tab-top, 10px), 30vh);
+  margin-block: var(--tab-offset) auto;
+  max-height: calc(100% - var(--tab-offset) - 10px);
+}
+#dsh-workspace > #group-hint { margin-top: -7px; text-wrap: pretty; }
 .dsh-pages .tool-section, #workspace-tools, #history-action {
   display: grid;
   align-content: start;
@@ -321,29 +327,30 @@
   cursor: pointer;
   font: 400 13px/1.5 var(--sans);
 }
-.workspace-check input {
+:where(.workspace-check,.cli-auto,.workspace-warning,#session-access,#approval-content,.iw-session) input[type=checkbox] {
   flex: none;
   width: 16px;
   height: 16px;
   margin: 0;
   border: 1px solid color-mix(in srgb, var(--ink-2) 55%, var(--border));
-  border-radius: 4px;
+  border-radius: 5px;
   background: var(--surface);
   cursor: pointer;
   appearance: none;
-  display: grid;
+  display: inline-grid;
   place-items: center;
+  &:disabled { opacity:.55; cursor:default }
+  &:is(:checked,:indeterminate) { background: var(--action); border-color: transparent; }
+  &:checked::after {
+    content: '';
+    width: 4px;
+    height: 8px;
+    border: solid var(--on-action);
+    border-width: 0 1.7px 1.7px 0;
+    transform: translateY(-1px) rotate(45deg);
+  }
+  &:indeterminate::after { content: ''; width: 8px; height: 2px; background: var(--on-action); }
 }
-.workspace-check input:is(:checked,:indeterminate) { background: var(--action); border-color: transparent; }
-.workspace-check input:checked::after {
-  content: '';
-  width: 4px;
-  height: 8px;
-  border: solid var(--on-action);
-  border-width: 0 1.7px 1.7px 0;
-  transform: translateY(-1px) rotate(45deg);
-}
-.workspace-check input:indeterminate::after { content: ''; width: 8px; height: 2px; background: var(--on-action); }
 .dsh-info {
   display: inline-grid;
   place-items: center;
@@ -401,8 +408,10 @@
   outline: 2px solid var(--clay); outline-offset: 2px;
 }
 @media (forced-colors: active) {
-  .workspace-check input { appearance: auto; }
-  .workspace-check input::after { display: none; }
+  :where(.workspace-check,.cli-auto,.workspace-warning,#session-access,#approval-content,.iw-session) input[type=checkbox] {
+    appearance: auto;
+    &::after { display: none; }
+  }
 }
 @media (max-width: 370px) {
   html[lang='en'] #dsh-group:has(.picker-badge) { font-size: 12px; padding-inline: 9px; gap: 4px; }
@@ -547,4 +556,23 @@
 .dsh-native,.dsh-external small { color:var(--muted); font:500 11px/1.5 var(--sans);overflow-wrap:anywhere }
 .dsh-external { padding-block:12px; border-top:1px solid var(--border); overflow-wrap:anywhere; }
 .dsh-external p { margin:6px 0; white-space:pre-wrap }
-.dsh-external p:first-of-type { font-weight:600 }
+.dsh-external p.dsh-prompt { font-weight:600 }
+.dsh-external .older-events { max-width:100%; white-space:normal; overflow-wrap:anywhere; }
+.dsh-reader { scroll-margin-top:10px; }
+.dsh-reader-pages { display:flex; flex-wrap:wrap; gap:6px; margin-block:6px; }
+.dsh-reader-pages .older-events { margin:0; width:auto; }
+
+.history-pager { flex-wrap: wrap; padding: 4px 0; gap: 2px 8px; font-variant-numeric: tabular-nums; }
+.history-pager .history-more { min-width: auto; padding-inline: 7px; line-height: 26px; color: var(--ag-accent); }
+#deck-pages .history-pager { padding: 0 0 4px; justify-content: flex-start; }
+#multi-task-deck .mt-deck-head { flex-wrap: wrap; }
+#multi-task-deck #multi-deck-summary { flex: 1 0 80px; }
+#multi-task-deck .session-owner { max-width: 35%; }
+.receipt-policy { font-size: 11px; color: var(--ink-2); white-space: nowrap; }
+
+/* Skip layout of offscreen task bodies while retaining the real buttons,
+   focus order and scrollbar geometry on long pages. */
+.mt-card, .conversation-row {
+  content-visibility: auto;
+  contain-intrinsic-block-size: auto 52px;
+}

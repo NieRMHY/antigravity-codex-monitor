@@ -59,6 +59,18 @@ v2.1.1 起可直接在面板点「更新到 v…」。较早的版本用安装�
 - 根据解释器和目标目录写入插件自己的 `hooks.json`。默认安装位置检测到 DSH 桌面配置时，会在该配置的 `profiles/desktop/cordis.patch.yml` 登记工作区分组。
 - 在 macOS / Linux 下自动为 `scripts/run-codex.sh` 赋予可执行权限。
 
+### 升级时核对工具加载
+
+升级后刷新宿主工具清单，确认 `read_session` 取代 `read_dsh_session`。保留原有禁用、白名单和自定义加载设置。无需移动日志或沿用旧的消息偏移量。
+
+升级到 v2.8.15 后，按提示重新加载插件并重新打开面板。可在历史超过 50 笔的对话中核对翻页前后的总数、最新一轮排序和长派单展开。旧 DSH 轮次未记录回执策略时不显示标签。分页缓存只在内存中保留，无需迁移历史库。
+
+v2.8.15 默认仅预加载派单和续接，其余 15 项按需加载。v2.8.13 和 v2.8.14 的 16 项配置完全匹配旧默认时会迁移。若用户要求保留全开，在安装时加 `--keep-tool-loading`。检查回执中的 `migrated_tools` 和 `tool_loading`，按实际名单说明，保留用户的混合配置。
+
+重载后如仍缺工具，在解压目录运行 `python install.py doctor --host --json`，可加 `--workspace "项目绝对路径"`。检查服务注册、禁用项、已加载名单和 `dropped`。宿主状态未知时只报告本地设置。两项都被裁时可预览 `python install.py tools --mode lazy`。若某项反复出现参数类型错误，先确认按需调用传入对象，再用 `python install.py tools --enable list_dsh_models` 预览单项变更，替换为实际工具名。
+
+仅在用户选择后给对应的预览命令追加 `--apply`，等待活动任务结束，提示用户手动刷新或重载并再次检查。恢复推荐用 `tools --mode recommended`，撤销最近一次变更用 `tools --undo`，同样先预览。退版时如需恢复此前的加载设置，请先撤销再退版。核对原任务回执，禁止自动补发。
+
 ## Step 3：真实 MCP 握手验收
 
 ```bash
@@ -68,13 +80,13 @@ python install.py verify --json
 确认返回：
 - `"verified": true`
 - `"html_bytes"` > 0 且小于 10 MiB
-- `tools` 列出实际握手取得的工具，包括 `open_codex_monitor`、`get_codex_state`、`get_dispatch_status`、`continue_monitor_dispatch`、`steer_monitor_dispatch`、`reply_to_monitor_question`、`cancel_monitor_dispatch`、`list_codex_models`、`list_dsh_models`、`set_monitor_executor`，以及模型配置、历史分页与面板更新工具。
+- `tools` 列出实际握手取得的工具，包括 `open_codex_monitor`、`open_codex_monitor_batch`、`get_codex_state`、`get_dispatch_status`、`continue_monitor_dispatch`、`steer_monitor_dispatch`、`reply_to_monitor_question`、`cancel_monitor_dispatch`、`list_codex_models`、`list_dsh_models`、`set_monitor_executor`，以及模型配置、历史分页与面板更新工具。
 
 ## Step 4：启用与交付指引
 
 - Antigravity 会自动发现 `~/.gemini/config/plugins/antigravity-codex-monitor/`（如果当前运行会话尚未加载新 MCP 工具，引导用户刷新 MCP Servers 或重开一个新对话）。
 - 若检测到本机已安装 `dsh`，在交付时顺带提示用户：若本机 `dsh headless` 已可直接运行则无需额外配置；若只在 DSH 桌面端保存过 API Key，可征得用户同意后在 `~/.gemini/config/plugins/antigravity-codex-monitor/mcp_config.json` 中启动 `server.py` 的 MCP 服务的 `env` 里添加 `"ANTIGRAVITY_MONITOR_DSH_STORED_AUTH": "1"`（保留其余字段）并重载 Monitor MCP，密钥仍由 DSH 自行读取。
-- 在回复中可附上插件管理链接 `[antigravity-codex-monitor](customization://antigravity-codex-monitor)`。本分支默认采用**仅用户显式要求时触发派单**的精简规则（常规提问与范围内审批由 Antigravity 直接代答）。如需开启默认主动派单或自定义分工，可复制 `examples/codex-delegation-rule.md` 到 `~/.gemini/config/rules/` 后编辑。
+- 在回复中可附上插件管理链接 `[antigravity-codex-monitor](customization://antigravity-codex-monitor)`。上游 `v2.8.12+` 已原生支持派单策略开关：可在「新对话默认配置 → 派单策略」选「仅点名派单」（保存后重载 Monitor 并新建对话），也可在插件目录的 `rules/AGENTS.local.md` 编写个人派单与提问处理规则（升级和覆盖重装均会保留）。
 
 ## 卸载
 

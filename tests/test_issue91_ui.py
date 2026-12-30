@@ -5,24 +5,25 @@ import test_audit_panel as audit
 
 
 @unittest.skipUnless(audit.chromium(), 'requires Chromium')
-class WatchPanel(unittest.TestCase):
+class NoticePanel(unittest.TestCase):
     def test_narrow_wide_both_languages_and_controls(self):
         prefix=audit.PAGE.split("async function run(){",1)[0].replace("  const name=data.params?.name;", """
   const name=data.params?.name;
   if(name==='control_dsh_watch'){
     const a=data.params.arguments;
     if(a.action==='inspect') reads.push(a.conversation_id);
-    if(a.action==='inspect')return reply(data.id,{...pref,host:pref.desktop?'desktop':'',events:true,selected:true,ready:true,
-      items:Array.from({length:6},(_,i)=>({id:'task'+i,label:'<img src="error">'+'a'.repeat(100),status:'completed',executor:'dsh'}))});
+    if(a.action==='inspect')return reply(data.id,{...pref,events:true,automation:{
+      policy:{choices:['inherit','inherit','inherit']},sessions:[],failures:[{code:'invalid_delivery',updated:Date.now(),count:1,sid:'sid'}],
+      notices:[{id:'notice',sid:'sid',state:'delivered',created:Date.now(),body:'<img src=bad>',length:4002,repeats:1}]}});
     calls.push(a);
     if(a.action==='settings')return reply(data.id,pref={...pref,...a.data,revision:pref.revision+1});
-    if(a.action==='create')return reply(data.id,watch);
+
     if(hold){waiting=data.id;return}
-    return reply(data.id,{});
+    return reply(data.id,{id:'notice',page:a.data.page,length:4002,message:a.data.page?'尾🌧':'🌧'.repeat(4000)});
   }
 """)
         page=prefix+r"""
-let calls=[],reads=[],pref,watch,hold=false,waiting;
+let calls=[],reads=[],pref,hold=false,waiting;
 async function run(){
   frame.src='panel.html';
   await until(()=>q('#chat-feed .round-pair'),'initial panel'); push();
@@ -36,7 +37,7 @@ async function run(){
   };
   const overview=sessions=>post({method:'ui/notifications/tool-result',params:{
     content:[],structuredContent:{...state,conversation_id:'',sessions}}});
-  pref={policy:'normal',desktop:false,revision:0};
+  pref={policy:'normal',revision:0};
   for(const language of ['zh-CN','en'])for(const width of [320,780,781,1080]){
     frame.style.width=width+'px';frame.style.height='540px';
     state.language=language;push();
@@ -57,10 +58,9 @@ async function run(){
     check(reads.at(-1)==='chat'&&!calls.length,'only inspect intended chat');
     await hit('#iw-close');
   }
-  for(const language of ['zh-CN','en'])for(const width of [320,360,1080]){
+  for(const language of ['zh-CN','en'])for(const width of [320,330,331,360,480,481,780,781,1080]){
     frame.style.width=width+'px';frame.style.height='540px';
-    state.language=language;pref={policy:'normal',desktop:false,revision:0};
-    watch={id:'watch',revision:1,minutes:5,state:'active',host:'desktop',targets:['task0'],expires:Date.now()+7200000};
+    state.language=language;pref={policy:'normal',revision:0};
     delete state.dsh_inspection; push();
     await until(()=>!q(entry).hidden&&doc().documentElement.lang===language,'entry');
     check(q(entry).closest('#more-menu'),'no separate row');
@@ -70,44 +70,14 @@ async function run(){
     check(cs.backgroundColor!=='rgba(0, 0, 0, 0)'&&cs.borderLeftWidth!==undefined,'opaque');
     await hit('[name=iw-policy][value=silent]');await hit(op('settings'));
     await until(()=>pref.policy==='silent'&&q('[name=iw-policy][value=silent]')?.checked,'saved');
-    await hit('#inspection-dialog nav button:nth-child(2)');await hit(op('enable'));
-    await until(()=>q('.iw-list input'),'picker');
-    check(!q(dialog+' img')&&q(dialog).textContent.includes('<img'),'plain text only');
-    const inputs=doc().querySelectorAll('.iw-list input');for(const el of inputs)el.click();
-    check(inputs[5].disabled && inputs[0].checked,'limit');
-    const fields=doc().querySelectorAll('#iw-content input[type=number]');
-    fields[0].value=4;fields[0].dispatchEvent(new Event('input'));check(q(op('create')).disabled,'limits');
-    fields[0].value=10;fields[0].dispatchEvent(new Event('input'));
-    push();await wait(80);check(fields[0].isConnected&&fields[0].value==='10','draft intact');
-    check(q('#iw-content').scrollWidth<=q('#iw-content').clientWidth+1&&q(dialog).getBoundingClientRect().right<=width+1,'layout '+width);
-    await hit('.iw-options summary');await hit('#iw-extended');await hit('#iw-progress');await hit('#iw-supervise');
-    inputs[5].click();check(inputs[5].checked,'extended targets');
-    for(const [selector,value] of [['#iw-review','Detect repeated failures'],['#iw-logs','/local/run.log\n/local/train.csv']]){
-      const elem=q(selector);elem.value=value;elem.dispatchEvent(new Event('input'));
-    }
-    check(q('#iw-content').scrollWidth<=q('#iw-content').clientWidth+1,'advanced overflow');
-    await hit(op('create'));await until(()=>calls.at(-1)?.action==='create','create sent');
-    const opts=calls.at(-1).data;
-    check(opts.extended&&opts.include_progress&&opts.response==='supervise'&&opts.review==='Detect repeated failures'&&opts.logs.length===2,'scope');
-    check(calls.at(-1).data.dispatches.length===6 && calls.at(-1).data.interval_minutes===10,'request');
-    state.dsh_inspection={watch,preferences:pref,alerts:[{dispatch:'job',severity:'error',state:'delivered',created:Date.now(),
-        body:'<img src="error">'+'x'.repeat(500),repeats:2}]};push();await wait(80);
-    for(const action of ['edit','pause','resume','stop']){
-      await hit(op(action));
-      if(action==='edit')await hit(op('update'));
-      await until(()=>calls.at(-1)?.action===(action==='edit'?'update':action),'control '+action);
-      const a=calls.at(-1);
-      check(a.conversation_id==='chat' && a.watch_id==='watch' && a.watch_revision===watch.revision,'scope');
-      watch.revision++;watch.state=action==='pause'?'paused':action==='stop'?'stopped':'active';push();await wait(80);
-    }
-    check(!q(op('stop')),'stopped');
     await hit('#inspection-dialog nav button:nth-child(3)');
     check(!q(dialog+' img') && q(dialog).textContent.includes('<img'),'inert evidence');
     check(q(dialog).textContent.includes(language==='en'?'Host accepted':'宿主已接收'),'translation');
-    await hit('#iw-close');check(!q(dialog).open,'close');
-    watch.state='active';push();await wait(80);
-    await hit('#more-btn');await hit(entry);await hit('#inspection-dialog nav button:nth-child(2)');
-    hold=true;waiting=null;await hit(op('pause'));await until(()=>waiting,'pending');
+    await hit('details[data-key=notice] summary');
+    await hit(op('notice-full'));await until(()=>q(op('notice-next')),'next');
+    await hit(op('notice-next'));await until(()=>q('#iw-content').textContent.includes('尾🌧'),'last');
+    check(q('#iw-content').scrollWidth<=q('#iw-content').clientWidth+1,'overflow');
+    hold=true;waiting=null;await hit(op('notice-prev'));await until(()=>waiting,'pending');
     await hit('#iw-close');check(!q(dialog).open,'close while busy');
     hold=false;reply(waiting,{});await wait(40);
     check(!q(dialog).open&&!q(dialog).textContent.includes('<img'),'cleared');

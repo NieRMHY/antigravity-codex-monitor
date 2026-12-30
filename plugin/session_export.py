@@ -1,9 +1,15 @@
 """Export a local snapshot from the ledger, never from the size-limited panel."""
 
 import json
+import os
 import re
-import tempfile
+import secrets
 import shutil
+import subprocess
+import sys
+import tempfile
+import threading
+import time
 from datetime import datetime
 from pathlib import Path
 from zipfile import ZipFile, ZIP_DEFLATED
@@ -14,6 +20,110 @@ import run_models
 from monitor_language import localize, active_language
 
 READ_ERRORS = (OSError, EOFError, ValueError, getattr(run_models.zstd, "ZstdError", OSError))
+
+# Never accept a filesystem path from the panel. Keep a bounded set of temporary
+# references to native selections and completed exports, scoped to their dialog.
+_folders = {}
+_folder_lock = threading.Lock()
+
+
+def _remember(scope, purpose, folder):
+    folder = folder.resolve(strict=True)
+    info = folder.stat()
+    key = secrets.token_urlsafe(24)
+    with _folder_lock:
+        if len(_folders) >= 256:
+            del _folders[next(iter(_folders))]
+        _folders[key] = (scope, purpose, folder, info, time.monotonic() + 3600)
+    return key
+
+
+def _lookup(scope, purpose, key):
+    with _folder_lock:
+        entry = _folders.get(key)
+    if entry and entry[:2] == (scope, purpose) and time.monotonic() < entry[4]:
+        folder = entry[2]
+        try:
+            if folder.resolve(strict=True) == folder and folder.is_dir() and os.path.samestat(folder.stat(), entry[3]):
+                return folder
+        except (OSError, RuntimeError):
+            pass
+    raise ValueError(localize("目录已失效，请重新选择或复制文件路径。"))
+
+
+def _downloads():
+    return Path.home() / "Downloads" / "Antigravity Monitor"
+
+
+def _choose_folder(initial):
+    # As in the DSH picker, Tk must run on its own main thread, outside MCP.
+    helper = """
+import json, sys, tkinter as tk
+from tkinter.filedialog import askdirectory
+root = tk.Tk()
+root.withdraw()
+try:
+    root.attributes('-topmost', True)
+    folder = askdirectory(parent=root, initialdir=sys.argv[1], mustexist=True, title=sys.argv[2])
+    print(json.dumps(folder or ''))
+finally:
+    root.destroy()
+"""
+    try:
+        proc = subprocess.run(
+            [sys.executable, "-I", "-c", helper, str(initial), localize("选择 ZIP 保存目录")],
+            stdin=subprocess.DEVNULL, capture_output=True, timeout=155, check=True,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+        selected = json.loads(proc.stdout)
+    except (OSError, ValueError, subprocess.SubprocessError) as exc:
+        raise ValueError(localize("无法打开目录选择器，请重试或使用下载目录。")) from exc
+    if not selected:
+        return None
+    folder = Path(selected)
+    if not folder.is_absolute() or not folder.is_dir():
+        raise ValueError(localize("目录已失效，请重新选择或复制文件路径。"))
+    return folder.resolve(strict=True)
+
+
+def _open_folder(folder):
+    try:
+        if sys.platform == "win32":
+            os.startfile(str(folder))
+        else:
+            opener = "/usr/bin/open" if sys.platform == "darwin" else "xdg-open"
+            subprocess.run([opener, str(folder)], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                           stderr=subprocess.DEVNULL, timeout=15, check=True)
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise ValueError(localize("无法打开所在文件夹，请重试或复制文件路径。")) from exc
+
+
+def panel_request(owner, dispatch="", raw=False, expected_session_id="", action="export", folder_token=""):
+    routing.identity(owner)
+    if dispatch:
+        routing.identity(dispatch)
+    scope = (owner, dispatch, expected_session_id)
+    if action == "pick_folder":
+        default = _downloads()
+        initial = next((p for p in (default, default.parent, Path.home()) if p.is_dir()), Path.home())
+        if folder_token:
+            try:
+                initial = _lookup(scope, "selection", folder_token)
+            except ValueError:
+                pass  # A missing old folder must not prevent a new selection.
+        folder = _choose_folder(initial)
+        if folder is None:
+            return {"cancelled": True}
+        return {"path": str(folder), "folder_token": _remember(scope, "selection", folder)}
+    if action == "open_folder":
+        _open_folder(_lookup(scope, "result", folder_token))
+        return {"opened": True}
+    if action != "export":
+        raise ValueError(localize("无效的导出操作"))
+    folder = _lookup(scope, "selection", folder_token) if folder_token else None
+    result = export(owner, dispatch, raw, expected_session_id, folder=folder)
+    result["folder_token"] = _remember(scope, "result", Path(result["path"]).parent)
+    return result
 
 
 def _format(value):
@@ -206,7 +316,7 @@ def _jobs(owner, dispatch, expected_session_id):
         return items
 
 
-def export(owner, dispatch="", raw=False, expected_session_id=""):
+def export(owner, dispatch="", raw=False, expected_session_id="", *, folder=None):
     routing.identity(owner)
     if dispatch:
         routing.identity(dispatch)
@@ -216,16 +326,17 @@ def export(owner, dispatch="", raw=False, expected_session_id=""):
     if dispatch and not jobs:
         raise ValueError(localize("当前对话找不到这笔派单，请核对派单编号。"))
     en = active_language() == "en"
-    folder = Path.home() / "Downloads" / "Antigravity Monitor"
-    folder.mkdir(parents=True, exist_ok=True)
+    if folder is None:
+        folder = _downloads()
+        folder.mkdir(parents=True, exist_ok=True)
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
     missing = []
-    with tempfile.NamedTemporaryFile(
+    fp = tempfile.NamedTemporaryFile(
         dir=folder, prefix=f"Monitor-{stamp}-", suffix=".zip", delete=False
-    ) as fp:
-        path = Path(fp.name)
+    )
+    path = Path(fp.name)
     try:
-        with ZipFile(path, "w", compression=ZIP_DEFLATED) as bundle:
+        with fp, ZipFile(fp, "w", compression=ZIP_DEFLATED) as bundle:
             index = {"conversation_id": owner, "snapshot": stamp, "dispatches": [], "missing": missing}
             if dispatch:
                 index.update(native_session_id=jobs[0]["sid"], executor=jobs[0]["executor"])
@@ -328,7 +439,8 @@ def export(owner, dispatch="", raw=False, expected_session_id=""):
                 summary.extend(["## Missing logs" if en else "## 缺少的日志", _block(missing)])
             bundle.writestr("README.md", "\n\n".join(summary))
             bundle.writestr("manifest.json", _format(index))
-        return dict(path=str(path), count=len(jobs), missing=missing)
+        # A dispatch ID can itself be "Antigravity". Disambiguate it from a missing host transcript.
+        return dict(path=str(path), count=len(jobs), missing=missing, host_included=bool(index.get("host")))
     except BaseException:
         path.unlink(missing_ok=True)
         raise

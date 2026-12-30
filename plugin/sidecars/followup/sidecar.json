@@ -4,7 +4,8 @@
   "command": "python3",
   "args": [
     "-B",
-    "../../event_followup.py"
+    "../../event_followup.py",
+    "--supervise"
   ],
-  "restart_policy": "on-failure"
+  "restart_policy": "always"
 }

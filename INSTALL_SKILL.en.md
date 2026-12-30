@@ -41,11 +41,23 @@ In the standard Antigravity App plugin directory the installer enables Monitor�
 
 For an existing installation, wait for active tasks to finish, then use `install --force --lang en` from the new ZIP. To select a Python interpreter explicitly, add `--python "/absolute/path/to/python"`. The default destination is `~/.gemini/config/plugins/antigravity-codex-monitor`. Verification opens an MCP connection to the installed plugin. Look for `"verified": true`, a nonempty HTML resource, and the Monitor tools (`open_codex_monitor`, `continue_monitor_dispatch`, `steer_monitor_dispatch`, `reply_to_monitor_question`, `get_dispatch_status`, `cancel_monitor_dispatch`, `list_codex_models`, `list_dsh_models`, `set_monitor_executor`, plus panel state, model settings, history, and update tools). The `--panel-only` option verifies the panel when no executor is available.
 
+## Check tool loading after an upgrade
+
+Refresh the host tool list and verify that `read_session` replaces `read_dsh_session`. Preserve existing restrictions and custom loading. Leave history in place and start a new cursor.
+
+After upgrading to v2.8.15, reload the plugin when prompted and reopen the panel. In a chat with more than 50 tasks, check the total across pages, the latest round order and one-click request expansion. Older DSH rounds without a recorded policy show no receipt label. The page cache lives in memory and requires no history migration.
+
+v2.8.15 preloads submit and continue and loads the other 15 tools on demand. Exact all-preloaded defaults from v2.8.13 and v2.8.14 migrate once. Add `--keep-tool-loading` during installation to keep that setup. Check `migrated_tools` and `tool_loading` for the actual result. Leave mixed configurations intact.
+
+If tools are missing after a reload, run `python3 install.py doctor --host --json` from the extracted directory. Add `--workspace "/absolute/project/path"` for project skills. Check registration, disabled tools, the loaded list and `dropped`. Report only local settings when the host cannot be identified. If both entries were dropped, preview `python3 install.py tools --mode lazy`. For repeated type errors, verify object input first, then preview preloading only the affected tool with `python3 install.py tools --enable list_dsh_models`, substituting its actual name.
+
+Append `--apply` only to the option the user selects, after active tasks finish. Ask the user to refresh or reload, then check again. Preview `tools --mode recommended` to restore defaults or `tools --undo` to reverse the last change. To restore earlier flags before a downgrade, undo the change first. Check original receipts and never resend automatically.
+
 ## Open the English panel
 
 Open Codex Monitor in the side pane. On first use the panel shows Simplified Chinese. Choose **⋯ → Language / 语言 → English**. A wide panel has the same control beside the theme button. The first-dispatch dialog also has a language button. The choice is shared across chats on this installation and survives upgrades. Installer `--lang en` applies to the current command.
 
-> Note: This customized branch defaults to **explicit user-triggered dispatch only** (routine executor questions and in-scope approvals are answered directly by Antigravity). Copy `examples/codex-delegation-rule.md` into `~/.gemini/config/rules/` if you want proactive delegation rules.
+New installations follow upstream's bundled rules with native dispatch-policy switching: choose **New chat defaults → Dispatch policy → On demand** (save, reload Monitor and start a new chat) to handle routine work directly unless explicitly asked, and put personal delegation/question rules in `rules/AGENTS.local.md` inside the installed plugin folder (both survive upgrades and reinstalls).
 
 ## Uninstall
 

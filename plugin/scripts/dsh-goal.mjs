@@ -1,5 +1,9 @@
 /** Use the native /goal domain and round driver with the same CLI profile and
  * question, steer, permission and file-change bridges as ordinary dispatches. */
+import { listenApprovals, approvalPolicy, withdrawApprovals } from './dsh-approval.mjs';
+import { notifier } from './dsh-alerts.mjs';
+import { access, transaction, storeNotice, isolateGoal, preserveQueue, boundOwner } from './dsh-automation.mjs';
+import { createRequire } from 'node:module';
 import { randomUUID } from 'node:crypto';
 import { readFile, realpath, unlink } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -53,12 +57,86 @@ async function run(ctx) {
   if (session.id !== sessionId || (await realpath(session.header.cwd)) !== cwd)
     throw Error('Wrong DSH session');
   await agent.whenIdle();
+  const readonly = startup.permissionMode === 'read-only';
+  const prior = ctx.get('sandboxPolicy');
+  const keep = startup.sessionId && (prior.overrideOf(session) ?? prior.defaultMode) !== 'read-only' &&
+    ctx.get('approval').overrideOf(session) === 'never';
   ctx.get('permissionPresets').set(session, startup.permissionMode);
-  if (startup.approvalPolicy !== 'never') throw Error('Invalid approval policy');
-  if (ctx.get('approval').overrideOf(session) !== 'never')
-    session.append('approval/policy', { policy: 'never' });
-  emit('session', { sessionId, cwd });
-  return driveGoal(ctx, agent, cfg, objective, emit);
+  if (readonly || keep || startup.approvalPolicy === 'never') {
+    if (approvalPolicy(ctx,agent) !== 'never') session.append('approval/policy', { policy: 'never' });
+  }
+  emit('session', { sessionId, cwd, permission:startup.permissionMode, approvalPolicy:approvalPolicy(ctx,agent) });
+  const stop = listenApprovals(ctx, agent, {dir:cfg.dir, attempt:cfg.attempt, cwd, readonly,
+    current:() => ctx.agents.get(sessionId) === agent});
+  try {
+    return await driveGoal(ctx, agent, cfg, objective, emit);
+  } finally {
+    await stop();
+  }
+}
+
+// Only a native goal/change event may consume this launch ticket.
+function goalRecipient(proof,session,goal) {
+  if(!proof)return;
+  const { DatabaseSync }=createRequire(import.meta.url)('node:sqlite');
+  const db=new DatabaseSync(proof.file,{allowExtension:false});
+  const get=(sql,...values)=>db.prepare(sql).get(...values);
+  const write=(sql,...values)=>db.prepare(sql).run(...values);
+  const sid=session.id, token=proof.token;
+  try{
+    db.exec('PRAGMA trusted_schema=OFF; PRAGMA busy_timeout=3500; BEGIN IMMEDIATE');
+    const route=JSON.parse(get('SELECT value FROM metadata WHERE key=?','route-ticket/'+token)?.value||'null');
+    const t=get("SELECT * FROM tickets WHERE token=? AND host='goal' AND instance=? AND request=? AND (resume=? OR resume='')",
+      token,proof.attempt,proof.request,sid);
+    const before=get('SELECT * FROM sessions WHERE sid=?',sid);
+    const previous=boundOwner(db,sid,before);
+    const version=previous?Number(get('SELECT value FROM metadata WHERE key=?','owner-version/'+sid)?.value||1):0;
+    if(!t || !route || (before && before.profile!==t.profile) || t.expires<Date.now() ||
+       t.profile!==get("SELECT value FROM metadata WHERE key='instance'")?.value ||
+       route.bound_owner!==previous || version!==route.bound_version || route.recipient!==t.owner ||
+       get("SELECT 1 FROM metadata WHERE key IN ('rollback',?)",'retired/'+t.owner))
+      throw Error('Expired goal ownership request. Refresh the session.');
+    const owner=t.owner;
+    let p=access(db,{sid,owner});
+    if(t.mode==='session' && (p.denied || p.stamp!==t.version || (t.grant_scope==='inherit'&&!p.allowed)))
+      throw Error('Goal notification policy changed.');
+    if(goal){
+      if(t.grant_scope==='turn' && !write('UPDATE notice_turns SET consumed=? WHERE token=? AND owner=? AND attempt=? AND request=? AND consumed IS NULL',
+          Date.now(),token,owner,proof.attempt,t.request).changes)throw Error('Expired Goal grant.');
+      if(t.mode==='session' && ['global','chat','session'].includes(t.grant_scope)){
+        const key={global:'global',chat:'chat/'+owner,session:'session/'+sid}[t.grant_scope];
+        write("INSERT INTO settings VALUES(?,'allow',1) ON CONFLICT(scope) DO UPDATE SET choice='allow',rev=rev+1 WHERE choice!='allow'",key);
+        p=access(db,{sid,owner});
+      }
+      preserveQueue(db,sid,before,owner,p.stamp);
+      write('INSERT OR REPLACE INTO goal_bindings VALUES(?,?,?,?,?)',sid,owner,t.request,proof.attempt,goal);
+      if(before && t.owner!==before.owner){
+        write('UPDATE sessions SET owner=?,updated=? WHERE sid=?',t.owner,Date.now(),sid);
+      }
+      write('INSERT OR REPLACE INTO metadata VALUES(?,?)','owner-version/'+sid,String(route.owner_revision));
+      write('INSERT INTO metadata VALUES(?,?)','owner-event/'+sid+'/'+t.request,
+        JSON.stringify({before:previous,owner:t.owner,version:route.owner_revision,seq:session.seq,goal:true}));
+      write('DELETE FROM tickets WHERE token=?',token);
+      write('DELETE FROM metadata WHERE key=?','route-ticket/'+token);
+    }
+    db.exec('COMMIT');
+    return {owner,stamp:p.stamp,once:t.grant_scope==='turn'?'goal/'+t.request:''};
+  }finally{db.close()}
+}
+
+// Mirror dsh_notices._still_allowed. Compare with the original execution,
+// never with the previous round: a revoke followed by allow must stay revoked.
+function goalAllowed(run, policy) {
+  if (policy.denied || (!policy.allowed && !run.once)) return false;
+  const old = run.stamp.split('.');
+  const now = policy.stamp.split('.');
+  let covered = !!run.once;
+  for (const [i, choice] of policy.choices.entries()) {
+    if (old[i] === now[i]) {
+      if (choice === 'allow') covered = true;
+    } else if (choice !== 'allow' || Number(now[i]) !== Number(old[i]) + 1) return false;
+  }
+  return covered;
 }
 
 export async function driveGoal(ctx, agent, cfg, objective, emit) {
@@ -67,6 +145,30 @@ export async function driveGoal(ctx, agent, cfg, objective, emit) {
     goals = ctx.get('goals');
   const stops = [];
   try {
+    stops.push(isolateGoal(ctx,agent));
+    goalRecipient(cfg.ownerTicket,session,false);
+    let accepted=false, authority, run;
+    if(cfg.ownerTicket?.enabled){
+      if(session.header.parentSession || session.header.origin==='subagent' || session.header.delegationDepth>0)
+        throw Error('Only a root Goal may notify.');
+      const proof=cfg.ownerTicket;
+      const {DatabaseSync}=createRequire(import.meta.url)('node:sqlite');
+      const db=new DatabaseSync(proof.file,{allowExtension:false});
+      stops.push(()=>db.close());
+      db.exec('PRAGMA trusted_schema=OFF; PRAGMA busy_timeout=3500');
+      const authorize=r=>{
+        if(!accepted || !r?.valid || run!==r || finalPhase || goals.get(agent)?.id!==currentId ||
+           goals.get(agent)?.phase!=='active')return 'turn_ended';
+        const p=access(db,{sid:sessionId,owner:r.owner});
+        if(!goalAllowed(r,p) ||
+          !db.prepare("SELECT 1 FROM goal_bindings g WHERE g.sid=? AND g.owner=? AND g.goal=? AND g.request=? AND g.attempt=? "+
+            "AND NOT EXISTS(SELECT 1 FROM metadata WHERE key IN ('rollback',?)) "+
+            "AND NOT EXISTS(SELECT 1 FROM sessions s WHERE s.sid=g.sid AND s.owner<>g.owner)")
+            .get(sessionId,r.owner,currentId,proof.request,proof.attempt,'retired/'+r.owner))return 'permission_revoked';
+      };
+      stops.unshift(notifier(agent,{current:()=>run, authorize, diagnose:()=>{},
+        enqueue:(r,data,call)=>transaction(db,()=>authorize(r)||storeNotice(db,sessionId,r,data,call))}));
+    }
     let lastText = '',
       lastReason = '',
       currentId = '',
@@ -94,6 +196,7 @@ export async function driveGoal(ctx, agent, cfg, objective, emit) {
         if (a === agent) failure = String(error);
       }),
     );
+    const inspections = new Set();
     stops.push(
       ctx.on('session/event', (owner, { type, data }) => {
         if (owner !== session) return;
@@ -101,6 +204,11 @@ export async function driveGoal(ctx, agent, cfg, objective, emit) {
           // An edit to increase an exhausted limit is still in the blocked phase.
           // Only the subsequent resume starts the new dispatch.
           if (cfg.resume_goal && !currentId && data.operation === 'edit') return;
+          if(!accepted && data.operation!=='clear'){
+            if(!data.goal?.id || (cfg.resume_goal && data.goal.id!==cfg.resume_goal))throw Error('Wrong native Goal');
+            authority=goalRecipient(cfg.ownerTicket,session,data.goal.id);
+            accepted=true;
+          }
           if (data.operation === 'clear') report(undefined, 'cleared');
           else report({ ...data.goal, roundsStarted: data.roundsStarted });
         } else if (
@@ -108,8 +216,14 @@ export async function driveGoal(ctx, agent, cfg, objective, emit) {
           data.source?.kind === 'goal' &&
           data.source.goalId === currentId
         ) {
+          if(authority && accepted && !finalPhase){
+            if(run)run.valid=false;
+            run={...authority,valid:true,msg:[cfg.ownerTicket.attempt,currentId,data.source.round,data.id]};
+          }
           rounds = data.source.round;
           report(goals.get(agent));
+        } else if (type === 'user/message' && ['user','goal','schedule','agent-message'].includes(data.source?.kind)) {
+          if(run)run.valid=false;
         } else if (type === 'assistant/message') {
           const message = textOf(data.message.content);
           if (message) {
@@ -124,15 +238,22 @@ export async function driveGoal(ctx, agent, cfg, objective, emit) {
             } catch {
               input = {};
             }
-          emit('tool_call', { callId: data.callId, tool: data.name, input });
+          if(data.name==='read_session'||(data.name==='run_code' && /read_session/.test(input?.code||''))){
+            inspections.add(data.callId);
+            input={redacted:true};
+          }
+          if(data.name==='notify_dispatch'||(data.name==='run_code' && /notify_dispatch/.test(input?.code||'')))
+            input={redacted:true};
+          emit('tool_call', { callId: data.callId, tool: data.name, input:data.name==='notify_commander'?{}:input });
         } else if (type === 'tool/result') {
           const m = data.message;
           emit('tool_result', {
             callId: m.toolCallId,
             status: m.isError ? 'error' : 'completed',
-            result: textOf(m.content).slice(0, 32768),
+            result: inspections.delete(m.toolCallId) ? '[session query]' : textOf(m.content).slice(0, 32768),
           });
         } else if (type === 'turn/end') {
+          if(run)run.valid=false;
           lastReason = data.reason.kind;
           if (lastReason === 'completed') failure = undefined;
           emit('status', { phase: 'turn_end', reason: data.reason });
@@ -166,6 +287,7 @@ export async function driveGoal(ctx, agent, cfg, objective, emit) {
         const msg = JSON.parse(await readFile(control, 'utf8'));
         await unlink(control);
         if (msg.id === currentId && (msg.action === 'pause' || msg.action === 'clear')) {
+          withdrawApprovals(agent);
           goals[msg.action](agent, goals.get(agent));
         }
       } catch (e) {

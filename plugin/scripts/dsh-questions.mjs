@@ -1,9 +1,10 @@
+import { listenApprovals, approvalPolicy } from './dsh-approval.mjs';
 import { randomUUID } from 'node:crypto';
-import { readFile, rename, unlink, writeFile } from 'node:fs/promises';
+import { readFile, rename, stat, unlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 
-async function publish(file, value) {
+export async function publish(file, value) {
   const temp = file + '.' + randomUUID() + '.tmp';
   await writeFile(temp, JSON.stringify(value), { mode: 0o600, flag: 'wx' });
   await rename(temp, file);
@@ -16,8 +17,31 @@ export function apply(ctx) {
   // Keep the private channel out of the environment inherited by subsequently spawned tools.
   delete process.env.AGCM_DSH_QDIR;
   let session = process.env.AGCM_DSH_SESSION;
+  const resume = !!session;
+  const normal = process.env.AGCM_DSH_NORMAL === '1';
+  const readonly = process.env.AGCM_DSH_READONLY === '1';
+  delete process.env.AGCM_DSH_NORMAL;
+  delete process.env.AGCM_DSH_READONLY;
   ctx.on('agent/created', ({ agent }) => {
     if (!session && agent.session.header.origin !== 'subagent') session = agent.id;
+    if (normal && session === agent.id && agent.session.header.origin !== 'subagent') {
+      const sandbox = ctx.get('sandboxPolicy');
+      const priorNever = resume && (sandbox.overrideOf(agent.session) ?? sandbox.defaultMode) !== 'read-only' &&
+        ctx.get('approval')?.overrideOf(agent.session) === 'never';
+      // The CLI runner applies its preset *after* agent/created. Restore a
+      // prior explicit never before the first model step or tool call.
+      ctx.on('agent/pre-step', async (step,next)=>{
+        if (step.agent === agent) {
+          if ((priorNever || readonly) && approvalPolicy(ctx,agent)!=='never')
+            agent.session.append('approval/policy', {policy:'never'});
+          process.stdout.write(JSON.stringify({type:'monitor_policy',sessionId:agent.session.id,
+            approvalPolicy:approvalPolicy(ctx,agent),permission:ctx.get('permissionPresets')?.current(agent.session)})+'\n');
+        }
+        return next();
+      }, {prepend:true});
+      listenApprovals(ctx, agent, {dir,attempt,readonly,cwd:process.cwd(),
+        current: () => ctx.get('agents')?.get(agent.id) === agent});
+    }
   });
   ctx.on(
     'user-questions/request',
@@ -37,12 +61,15 @@ export function apply(ctx) {
   );
 }
 
-export async function bridgeQuestion(dir, attempt, { agent, questions, signal }, approval = false) {
+export async function bridgeQuestion(dir, attempt, { agent, questions, signal, manualTimeoutMs }, approval = false, id = randomUUID()) {
   signal?.throwIfAborted();
-  const id = randomUUID();
   const key = { attempt_id: attempt, question_id: id, session_id: agent.id };
   const req = join(dir, 'req-' + id + '.json');
-  await publish(req, { ...key, questions, ...(approval ? { approval: true } : {}) });
+  const wait = join(dir, 'waiting-' + id);
+  const timeout = !approval && manualTimeoutMs;
+  let deadline = timeout ? Date.now() + timeout : Infinity;
+  await publish(req, { ...key, questions, ...(approval ? { approval: true, native: approval } : {}),
+                       ...(timeout ? {timed:true} : {}) });
   try {
     for (;;) {
       signal?.throwIfAborted();
@@ -79,9 +106,18 @@ export async function bridgeQuestion(dir, attempt, { agent, questions, signal },
         });
         return { answers: answer.answers };
       }
+      // The worker refreshes this marker only while the grant is live. It
+      // carries no answer or authority. A lost worker cannot hold a form open.
+      if (Date.now() >= deadline) {
+        const last = await stat(wait).catch(() => null);
+        if (!last || last.mtimeMs + timeout <= Date.now())
+          throw new DOMException('Question timed out', 'TimeoutError');
+        deadline = last.mtimeMs + timeout;
+      }
       await delay(80, undefined, { signal });
     }
   } finally {
+    if (timeout) await unlink(wait).catch(() => {});
     await unlink(req).catch((err) => {
       if (err.code !== 'ENOENT') throw err;
     });

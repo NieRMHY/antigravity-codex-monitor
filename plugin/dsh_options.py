@@ -58,8 +58,7 @@ def groups():
         data = json.loads((dsh_groups.home() / "storages/workspace.json").read_bytes())
         return [
             dict(id=k, title=str(v.get("title") or Path(v["path"]).name), path=v["path"])
-            for k, v in data["tables"]["workspaces"].items()
-            if isinstance(v, dict) and isinstance(v.get("path"), str)
+            for k, v in dsh_groups.workspace_records(data)
         ]
     except (ValueError, OSError, KeyError, TypeError, AttributeError):
         return []
@@ -201,17 +200,17 @@ def session_access(db, owner, session, *, skip_stale=False):
     Only a confirmed native turn can establish a wider permission.
     """
     return db.execute("""
-        SELECT CASE WHEN json_extract(t.config,'$.permission')='read-only'
+        SELECT j.conversation,CASE WHEN json_extract(t.config,'$.permission')='read-only'
                       OR json_extract(t.request,'$.permission')='read-only'
                     THEN 'read-only' ELSE j.mode END AS mode
         FROM jobs j LEFT JOIN dsh_tasks t USING(id)
-        WHERE j.conversation=? AND j.executor='dsh' AND j.started IS NOT NULL
+        WHERE j.executor='dsh' AND j.started IS NOT NULL
           AND (j.native_session_id=? OR json_extract(j.trace,'$.session_id')=?
                OR (j.resume=? AND (j.mode='read-only' OR json_extract(t.request,'$.permission')='read-only'
                                    OR json_extract(t.config,'$.permission')='read-only')))
           AND (NOT ? OR j.mode='read-only' OR coalesce(json_extract(t.config,'$.permission'),'')<>''
                OR coalesce(json_extract(j.trace,'$.dsh_permission'),'')<>'read-only')
-        ORDER BY j.started DESC,j.rowid DESC LIMIT 1""", (owner, session, session, session, skip_stale)).fetchone()
+        ORDER BY j.started DESC,j.rowid DESC LIMIT 1""", (session, session, session, skip_stale)).fetchone()
 
 
 def _resume_permission(db, job, request, saved):
@@ -226,13 +225,13 @@ def _resume_permission(db, job, request, saved):
     selected = db.execute("""
         SELECT json_extract(t.request,'$.permission')
         FROM jobs j JOIN dsh_tasks t USING(id)
-        WHERE j.conversation=? AND j.executor='dsh' AND j.started IS NOT NULL
+        WHERE j.executor='dsh' AND j.started IS NOT NULL
           AND (j.native_session_id=? OR json_extract(j.trace,'$.session_id')=?
                OR (j.resume=? AND json_extract(t.request,'$.permission')='read-only'))
           AND nullif(json_extract(t.request,'$.permission'),'') IS NOT NULL
           AND (json_extract(t.request,'$.permission')='read-only' OR
                (j.mode='write' AND coalesce(json_extract(t.config,'$.permission'),'')<>'read-only'))
-        ORDER BY j.started DESC,j.rowid DESC LIMIT 1""", (owner, session, session, session)).fetchone()
+        ORDER BY j.started DESC,j.rowid DESC LIMIT 1""", (session, session, session)).fetchone()
     if selected and selected[0] == "read-only":
         return "read-only"
     if not request.get("explicit_write"):
@@ -241,7 +240,8 @@ def _resume_permission(db, job, request, saved):
     # through those turns, but never infer temporary access from an
     # unexplained read-only preset on an imported session.
     prior = session_access(db, owner, session, skip_stale=True)
-    if prior and prior["mode"] == "read-only":
+    if prior and prior["mode"] == "read-only" and (prior["conversation"] == owner or
+            ("trace" in job.keys() and json.loads(job["trace"]).get("session_route", {}).get("verified_directory"))):
         return "workspace-write"
     return ""
 
@@ -269,7 +269,7 @@ def freeze(db, job, executor, retry):
         return opts
     opts = {**defaults, **request}
     if job["parent_dispatch_id"] or job["resume"]:
-        opts.update(agent="", permission=_resume_permission(db, job, request, defaults["permission"]))
+        opts.update(agent=request.get("agent") or "", permission=_resume_permission(db, job, request, defaults["permission"]))
         if not opts.get("imported") and job["resume"]:
             first = db.execute("""SELECT coalesce(json_extract(t.request,'$.imported'),
                 json_extract(t.config,'$.imported'),0) FROM jobs j LEFT JOIN dsh_tasks t ON t.id=j.id
@@ -279,9 +279,9 @@ def freeze(db, job, executor, retry):
                 opts["native_imported"] = True
         if not opts.get("native_origin"):
             previous = db.execute("""SELECT json_extract(trace,'$.dsh_origin') FROM jobs
-                WHERE conversation=? AND executor='dsh' AND native_session_id=?
+                WHERE executor='dsh' AND native_session_id=?
                 AND json_extract(trace,'$.dsh_origin') IS NOT NULL ORDER BY started DESC LIMIT 1""",
-                (job["conversation"], job["resume"])).fetchone()
+                (job["resume"],)).fetchone()
             if previous:
                 opts["native_origin"] = previous[0]
     elif defaults["permission"] == "read-only":
@@ -351,7 +351,7 @@ def source_projects(owner, cwd, source, *, folders=None, keys=None):
     _, root, _, git = _resolve_repo_identity(str(path))
     if git:
         return (Path(root),)
-    if path.is_relative_to(scratch / "worktrees") or not path.is_dir():
+    if ws.checkout_parent(path) or not path.is_dir():
         return (path,)
 
     # A nested host folder owns its children independently of any outer one.
@@ -384,9 +384,8 @@ def project_title(owner):
     return bound_folders(owner, title_only=True)
 
 
-def bound_folders(owner, *, title_only=False):
-    import dispatch_workspace as ws
-
+def conversation_bindings(*owners):
+    """Read chat identities from a single host snapshot, never from task input."""
     base = Path.home() / ".gemini"
     for app in ("antigravity", "antigravity-cli"):
         path = base / app / "conversation_summaries.db"
@@ -395,14 +394,36 @@ def bound_folders(owner, *, title_only=False):
         try:
             db = sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=0.2)
             try:
-                row = db.execute(
-                    "SELECT workspace_uris,project_id FROM conversation_summaries WHERE conversation_id=?",
-                    (owner,),
-                ).fetchone()
+                query = "SELECT conversation_id,workspace_uris,project_id FROM conversation_summaries"
+                if owners:
+                    marks = ','.join('?' for _ in owners)
+                    query += f" WHERE conversation_id IN ({marks})"
+                else:
+                    # Standalone panel discovery only needs top-level, live project chats.
+                    columns = {r[1] for r in db.execute("PRAGMA table_info(conversation_summaries)")}
+                    query += " WHERE project_id IS NOT NULL"
+                    if "parent_conversation_id" in columns:
+                        query += " AND coalesce(parent_conversation_id,'')=''"
+                    if "killed" in columns:
+                        query += " AND coalesce(killed,0)=0"
+                rows = db.execute(query, owners).fetchall()
             finally:
                 db.close()
-            if not row:
-                continue
+            if rows:
+                yield {r[0]: r[1:] for r in rows}
+        except (OSError, sqlite3.Error):
+            continue
+
+
+def bound_folders(owner, *, title_only=False):
+    import dispatch_workspace as ws
+
+    base = Path.home() / ".gemini"
+    for bindings in conversation_bindings(owner):
+        row = bindings.get(owner)
+        if not row:
+            continue
+        try:
             uris = json.loads(row[0] or "[]")
             if not isinstance(uris, list):
                 uris = []

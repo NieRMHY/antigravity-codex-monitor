@@ -1,14 +1,34 @@
-import { visibleBadges } from './remote.mjs';
-import { recoverTransfers } from '../dsh-transfer.mjs';
-import { startBridge } from './bridge.mjs';
-import { installAutomation } from '../dsh-automation.mjs';
 import { readFile, readdir, stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
-import { apply as groupSessions } from '../dsh-workspaces.mjs';
 
 export const inject = ['workspaceRegistry', 'sessionController'];
 export async function apply(ctx) {
+  if (ctx.on && ctx.get?.('loader')) {
+    // Native delivery can start while the bridge's dependency graph is still
+    // loading. Register both gates synchronously, even before importing it.
+    const hooks = new Map();
+    const module = import('../dsh-automation.mjs');
+    async function ready() {
+      const { installAutomation } = await module;
+      if (ctx.get('schedule') && ctx.get('agents')) {
+        installAutomation(ctx, 'desktop', undefined, hooks);
+      }
+    }
+    for (const name of ['schedule/resolve-agent', 'agent/pre-step']) {
+      ctx.on(name, async (value, next) => {
+        if (!hooks.has(name)) await ready();
+        const handle = hooks.get(name);
+        return handle ? handle(value, next) : next();
+      }, { prepend: true });
+    }
+    await ready();
+    if (!hooks.size) ctx.inject(['schedule','agents'], ready);
+    const { watchSessions } = await import('./sync.mjs');
+    await watchSessions(ctx,'desktop');
+  }
+  const { visibleBadges } = await import('./remote.mjs');
+  const { apply: groupSessions } = await import('../dsh-workspaces.mjs');
   const dir = join(process.env.DSH_HOME || join(homedir(), '.dsh'), 'antigravity-monitor', 'origins');
   let cache;
   const revision = async () => (await stat(dir, { bigint: true }).catch(() => null))?.mtimeNs || 0n;
@@ -55,12 +75,11 @@ export async function apply(ctx) {
     if (changed) cache = undefined;
   });
   // Preset discovery must run after the Cordis loader settles.
-  if (ctx.get?.('loader') && ctx.get('schedule') && ctx.get('agents'))installAutomation(ctx,'desktop');
   if (ctx.get?.('loader'))
     void ctx
       .get('loader')
       .await()
-      .then(() => recoverTransfers(ctx))
-      .then(() => startBridge(ctx))
+      .then(async () => (await import('../dsh-transfer.mjs')).recoverTransfers(ctx))
+      .then(async () => (await import('./bridge.mjs')).startBridge(ctx))
       .catch((e) => console.warn('Monitor bridge', String(e)));
 }

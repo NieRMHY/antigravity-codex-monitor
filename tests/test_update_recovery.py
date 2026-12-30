@@ -361,6 +361,9 @@ class RecoveryTests(unittest.TestCase):
         self.check()
 
     def test_preserve_user_changes_while_interrupted(self):
+        dispatch_rule = self.target / recovery.ON_DEMAND
+        dispatch_rule.parent.mkdir(exist_ok=True)
+        dispatch_rule.write_bytes(b"keep my panel preference")
         self.interrupt('server.py')
         self.overlay.write_bytes(self.original)
         entry = json.loads(self.config.read_bytes())
@@ -372,6 +375,7 @@ class RecoveryTests(unittest.TestCase):
         self.assertEqual(self.original, self.overlay.read_bytes())
         self.assertEqual(json.loads(self.config.read_bytes()), entry)
         self.assertEqual(self.policy.read_bytes(), b'{"new":true}')
+        self.assertEqual(dispatch_rule.read_bytes(), b"keep my panel preference")
         self.assertFalse(self.pending.exists())
 
     def test_truncated_record_resumes_from_private_copy(self):
@@ -548,6 +552,19 @@ class RecoveryTests(unittest.TestCase):
               patch.object(install, 'ensure_log_reader')):
             return install.install(args)
 
+    def test_personal_rule_warning_survives_pending_bridge_reload(self):
+        rule = self.target / 'rules' / 'AGENTS.local.md'
+        rule.parent.mkdir(exist_ok=True)
+        original = b'Only dispatch on request.\r\n'
+        rule.write_bytes(original)
+        with (patch.object(dsh_groups, 'bridge_descriptor', return_value={'bridgeRevision': self.old}),
+              patch.object(dsh_groups, 'wait_for_revision', return_value=False) as waited):
+            warning = self.reinstall()['warning']
+        waited.assert_called_once()
+        self.assertEqual(rule.read_bytes(), original)
+        self.assertIn('trigger: always_on', warning)
+        self.assertIn('DSH', warning)
+
     def test_disabled_or_removed_bridge_stays_disabled_on_reinstall(self):
         disabled = self.before.replace(b'inject:', b'disabled: true\r\n      inject:')
         self.assertNotEqual(disabled, self.before)
@@ -578,7 +595,7 @@ class RecoveryTests(unittest.TestCase):
         with patch.object(recovery, '_complete', side_effect=PermissionError('watcher')):
             with self.assertRaises(PermissionError):
                 self.reinstall()
-        self.assertEqual(updates.installed_version(self.target), '2.8.10')
+        self.assertEqual(updates.installed_version(self.target), '2.8.15')
         self.assertEqual(recovery.startup(self.target), 'resumed')
         self.check()
 

@@ -18,6 +18,7 @@ import dsh_native
 import dsh_options
 import dsh_project
 import routing
+import workspace_names
 
 
 class ProjectSettings(unittest.TestCase):
@@ -37,6 +38,66 @@ class ProjectSettings(unittest.TestCase):
     def configure(self, draft, token="", exclude=()):
         return dsh_project.configure("room", str(self.cwd), draft, {},
                                      action="apply" if token else "preview", token=token, exclude=exclude)
+
+    def test_workspace_environment_primary_directory_and_legacy_records(self):
+        legacy = self.workspace()
+        registry = dsh_groups.home() / "storages/workspace.json"
+        tables = json.loads(registry.read_bytes())["tables"]
+        primary = dict(kind="dir", path=str(self.cwd))
+        extra = dict(kind="dir", path=str(legacy))
+        tables["environments"] = dict(e=dict(resources=[primary, extra]),
+                                      invalid=dict(resources=[None, primary]))
+        tables["workspaces"].update(
+            a=dict(title="Alpha", defaultEnvironmentId="e", path=str(legacy)),
+            stale=dict(defaultEnvironmentId="gone", path=str(legacy)),
+            bad=dict(defaultEnvironmentId="invalid"), missing=dict(defaultEnvironmentId=[]))
+        registry.write_text(json.dumps(dict(tables=tables)))
+        self.assertEqual(dsh_options.groups(), [dict(id="w", title="Team", path=str(legacy)),
+                                                dict(id="a", title="Alpha", path=str(self.cwd))])
+        self.assertEqual(workspace_names.WorkspaceNames([]).native[self.cwd], ("a", "Alpha"))
+
+    def test_shared_directory_follows_session_and_never_guesses_a_title(self):
+        self.workspace()
+        registry = dsh_groups.home() / "storages/workspace.json"
+        groups = {wid: dict(title=wid.upper(), defaultEnvironmentId="e", sessionIds=["session-"+wid])
+                  for wid in ("a", "b")}
+        env = dict(resources=[dict(kind="dir", path=str(self.cwd))])
+        registry.write_text(json.dumps(dict(tables=dict(workspaces=groups, environments={"e": env}))))
+        sessions = [dict(executor="dsh", session_id="session-"+wid, cwd=str(self.cwd))
+                    for wid in ("a", "b", "unknown")]
+        workspace_names.apply_titles(sessions)
+        self.assertEqual([s.get("dsh_workspace") for s in sessions],
+                         [dict(id="a", title="A"), dict(id="b", title="B"), None])
+        with patch.object(dsh_groups, "request_title") as rename:
+            workspace_names.WorkspaceNames([]).sync_title(self.cwd, "New title")
+            rename.assert_not_called()
+        with self.assertRaisesRegex(ValueError, "Multiple DSH workspaces"):
+            self.configure(dict(choice="project", title="New title"))
+        plan = self.configure(dict(choice="existing", target="b", title="B"))
+        self.assertEqual(plan["path"], str(self.cwd))
+
+    def test_multi_root_scratch_never_infers_an_ambiguous_workspace_from_row_order(self):
+        self.workspace()
+        registry = dsh_groups.home() / "storages/workspace.json"
+        second = self.home / "second"
+        temp = self.home / "scratch/conversations/chat-room"
+        second.mkdir()
+        temp.mkdir(parents=True)
+        env = dict(resources=[dict(kind="dir", path=str(self.cwd))])
+        with patch.object(dsh_options, "bound_folders", return_value=[self.cwd, second]):
+            with routing.connection(True) as db:
+                for root, settings in [(self.cwd, dict(group="project", target="")),
+                                       (second, dict(group="existing", target="b"))]:
+                    db.execute("INSERT OR REPLACE INTO dsh_preferences VALUES (?,?)",
+                               (dsh_options.project_key(root), json.dumps(settings)))
+            for order in ("ab", "ba"):
+                groups = {wid: dict(title=wid, defaultEnvironmentId="e") for wid in order}
+                registry.write_text(json.dumps(dict(tables=dict(workspaces=groups, environments={"e": env}))))
+                self.assertTrue(self.dispatch_request(temp)["scratch"])
+            dsh_options.manage_workspace("switch", "room", str(self.cwd), "b", "", "", "", True)
+            request = self.dispatch_request(temp)
+            self.assertFalse(request["scratch"])
+            self.assertEqual(Path(request["origin"]), self.cwd)
 
     def dispatch_request(self, directory):
         job = dict(conversation="room", cwd=str(directory), mode="read-only", effort="medium",

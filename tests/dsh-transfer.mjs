@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os';
 
 const root = process.env.DSH_HOME = await realpath(await mkdtemp(join(process.env.DSH_HOME || tmpdir(), 'monitor-86-')));
 const { transfer, recoverTransfers, settle } = await import('../plugin/scripts/dsh-transfer.mjs');
+const { canMoveHistory } = await import('../plugin/scripts/dsh-management.mjs');
 const { sharedInstructions, reconcileBinding, identity } = await import('../plugin/scripts/dsh-session.mjs');
 const home = join(root, 'antigravity-monitor');
 const old = join(root, 'repo'), dest = join(root, 'target'), sid = 'session-legacy';
@@ -104,6 +105,73 @@ assert.deepEqual(target.sessionIds, []);
 for (const section of ['moving', 'bindings', 'origins'])
   await assert.rejects(stat(join(home, section, sid + '.json')), { code: 'ENOENT' });
 assert.equal(locks, 0);
+// 0.4 enforces exclusive ownership, even when both main directories are the same.
+const modern = {
+  a: { ...prior, defaultEnvironmentId: 'ea' },
+  b: { ...target, defaultEnvironmentId: 'eb' },
+  get(id) { return this[id]; },
+  resolveBySession(id) { return [this.a, this.b].find(w => w.sessionIds.includes(id)); },
+  indexHeaders([h]) { indexed = h.cwd; },
+  environments: { ea: old, eb: dest, mainDirectory(id) { return this[id]; } },
+};
+for (const workspace of [modern.a, modern.b]) {
+  delete workspace.path;
+  const attach = workspace.attachSession;
+  workspace.attachSession = async function(id) {
+    assert.ok(!modern.resolveBySession(id), 'another workspace still owns this session');
+    await attach.call(this, id);
+  };
+}
+const modernCtx = { get: k => k === 'workspaceRegistry' ? modern : ctx.get(k) };
+assert.ok(canMoveHistory(persistence, modern));
+assert.ok(canMoveHistory(persistence, registry));
+assert.ok(!canMoveHistory(persistence, { indexHeaders() {} }));
+assert.ok(!canMoveHistory(persistence, { ...modern, indexHeaders: null }));
+assert.ok(!canMoveHistory({ locate() {} }, modern));
+for (const directory of [dest, old]) {
+  modern.environments.eb = directory;
+  const move = { ...req, path: directory };
+  fault = 'attach';
+  await assert.rejects(transfer(modernCtx, move), /attach/);
+  assert.equal(modern.resolveBySession(sid), modern.a);
+  assert.equal(await readFile(path(old), 'utf8'), original);
+  assert.equal(indexed, old);
+  await assert.rejects(stat(journal), { code: 'ENOENT' });
+  fault = '';
+  await transfer(modernCtx, move);
+  assert.equal(modern.resolveBySession(sid), modern.b);
+  assert.equal((await current()).header.cwd, directory);
+  assert.equal(indexed, directory);
+  await settle(modernCtx, { ...move, commit: false });
+  assert.equal(modern.resolveBySession(sid), modern.a);
+  assert.deepEqual(modern.b.sessionIds, []);
+  assert.equal(await readFile(path(old), 'utf8'), original);
+  assert.equal(locks, 0);
+}
+// Registration must not put a new or resumed session in the first workspace
+// returned by a directory lookup when a more specific owner is available.
+{
+  const { apply } = await import('../plugin/scripts/dsh-workspaces.mjs');
+  const pending = join(home, 'pending'), session = 'session-shared';
+  await mkdir(pending, { recursive: true });
+  modern.resolveByPath = () => modern.a;
+  modern.b.attachSession = async id => modern.b.sessionIds.push(id);
+  for (const [resume, target] of [[false, 'b'], [true, 'a'], [true, 'b']]) {
+    if (resume && target === 'b') await modern.b.detachSession(session);
+    await writeFile(join(pending, session + '.json'), JSON.stringify({
+      session, cwd: old, title: 'Shared', group: 'existing', target, resume,
+    }));
+    let cleanup;
+    await apply({
+      workspaceRegistry: modern, emit() {}, effect(fn) { cleanup = fn(); },
+      sessionController: { list: async () => ({ items: [{ sessionId: session, cwd: old, title: 'Shared' }] }) },
+    });
+    cleanup();
+    assert.deepEqual(modern.b.sessionIds, [session]);
+    assert.equal(JSON.parse(await readFile(join(home, 'origins', session + '.json'))).target, 'b');
+    await assert.rejects(stat(join(pending, session + '.json')), { code: 'ENOENT' });
+  }
+}
 req.transaction = req.transaction.replace(/1$/, '3');
 await transfer(ctx, req);
 await settle(ctx, { ...req, commit: true });

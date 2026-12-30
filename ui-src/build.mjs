@@ -127,6 +127,7 @@ const arrow = '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke
 const pickerChevron = '<svg viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="m4 6 4 4 4-4"/></svg>';
 const languageIcon = '<svg class="language-globe" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.45" aria-hidden="true"><circle cx="10" cy="10" r="7.4"/><ellipse cx="10" cy="10" rx="3.3" ry="7.4"/><path d="M2.6 10h14.8"/></svg>';
 const toolbarIcon = path => `<svg width="14" height="14" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${path}"/></svg>`;
+const settingsClose = '<form method="dialog"><button class="choice-later" aria-label="关闭" title="关闭"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-width="1.8" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg></button></form>';
 const workspaceIcon = toolbarIcon('M2.5 5A1.5 1.5 0 0 1 4 3.5h4l2 2H16A1.5 1.5 0 0 1 17.5 7v8a1.5 1.5 0 0 1-1.5 1.5H4A1.5 1.5 0 0 1 2.5 15Z');
 const slidersIcon = '<svg width="14" height="14" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><path d="M3 6h3m4 0h7M3 14h7m4 0h3"/><circle cx="8" cy="6" r="2"/><circle cx="12" cy="14" r="2"/></svg>';
 const trashIcon = '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 5.5h13M7.5 5.5V4A1 1 0 0 1 8.5 3h3a1 1 0 0 1 1 1v1.5M5.5 5.5l.7 10.4A1.3 1.3 0 0 0 7.5 17h5a1.3 1.3 0 0 0 1.3-1.1l.7-10.4M8.5 8.5v5M11.5 8.5v5"/></svg>';
@@ -366,14 +367,10 @@ html, body {
   height: 100vh;
   overflow: hidden;
 }
-.compact-switcher { display: none; }
+.compact-switcher { display:block; flex:0 0 0; min-height:0; padding:0 12px; }
 @media (max-width: 780px) {
   .shell { grid-template-columns: 1fr; }
   .shell > .sidebar { display: none; }
-  .compact-switcher {
-    display: flex; align-items: center; gap: 8px;
-    padding: 8px 14px 4px; background: var(--canvas);
-  }
 }
 
 .task-picker { width: 100%; min-width: 0; position: relative; z-index: 3; }
@@ -594,7 +591,7 @@ html, body {
 @media (max-width: 780px) {
   #release-toast { left: auto; right: 0; transform: none; }
 }
-#check-update-btn { display: inline-flex; align-items: center; width: auto; padding-inline: 8px; font: 12px var(--sans); white-space: nowrap; border-color: var(--border); }
+#check-update-btn { color:var(--accent-text,var(--clay)); display: inline-flex; align-items: center; width: auto; padding-inline: 8px; font: 12px var(--sans); white-space: nowrap; border-color: var(--border); }
 #check-update-btn:focus-visible { outline: 2px solid var(--ag-accent); outline-offset: 2px; }
 #check-update-btn:disabled { opacity: .6; cursor: default; }
 .icon-btn:hover { background: var(--surface-warm); color: var(--ink); }
@@ -652,12 +649,12 @@ html, body {
 }
 .bubble-right { border-radius: 16px 4px 16px 16px; }
 .bubble-left { border-radius: 4px 16px 16px 16px; margin-left: 40px; width: calc(100% - 40px); }
-.more-prompt { margin-top: 8px; border-top: 1px solid var(--border); padding-top: 7px; }
-.more-prompt summary {
-  cursor: pointer; font-size: 11.5px; color: var(--ag-accent); font-weight: 500;
-  list-style: none; user-select: none;
+.more-prompt {
+  display: block; width: 100%; margin-top: 8px; padding: 7px 0 2px; text-align: start;
+  background: none; border: 0; border-top: 1px solid var(--border);
+  cursor: pointer; font: 500 12px/1.5 var(--sans); color: var(--ag-accent);
 }
-.more-prompt summary::-webkit-details-marker { display: none; }
+.more-prompt:hover { text-decoration: underline; }
 .prompt-full {
   margin: 8px 0 0; padding: 10px 12px; border-radius: 9px;
   background: var(--surface); border: 1px solid var(--border);
@@ -896,11 +893,48 @@ div.trace-summary { cursor: default; }
 .dispatch-followup { flex: none; }
 #followup-help { display: grid; place-items: center; width: 28px; height: 28px; padding: 0; border: 0; border-radius: 8px; background: transparent; color: var(--ink-2); cursor: pointer; }
 #followup-help svg { width: 16px; height: 16px; }
-#dispatch-followup[data-mode="event"] svg:last-child, #dispatch-followup[data-mode="timer"] svg:first-child { display: none; }
+#followup-help:not([data-clock]) svg:last-child, #followup-help[data-clock] svg:first-child { display: none; }
+#followup-help[data-silent=true] { color:var(--accent-text,var(--clay)); background:var(--clay-soft); }
+#followup-help[data-silent=true]::before {
+  content:""; position:absolute; width:19px; height:1.6px; border-radius:2px;
+  background:currentColor; transform:rotate(-45deg);
+}
 #followup-help:hover, #followup-help[aria-expanded="true"] { color: var(--ink); background: var(--surface-warm); }
 #followup-help:focus-visible { outline: 2px solid var(--ag-accent); outline-offset: -2px; }
-#followup-tip { position: fixed; inset: auto; width: max-content; max-width: min(235px, calc(100vw - 16px)); max-height: calc(100vh - 16px); overflow: auto; margin: 0; padding: 7px 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); color: var(--ink-2); box-shadow: 0 4px 16px rgb(0 0 0 / .12); font: 12px/1.45 var(--sans); }
-#followup-current { color: var(--ink); margin-inline-end: 6px; font-weight: 600; }
+#followup-tip {
+  position:fixed; inset:auto; margin:0; padding:6px; box-sizing:border-box;
+  width:min(235px,calc(100vw - 16px)); max-height:calc(100vh - 16px);
+  overflow:auto; overscroll-behavior:contain; scrollbar-width:thin;
+  border:1px solid var(--border); border-radius:16px; background:var(--surface);
+  color:var(--ink-2); font:13px/1.5 var(--sans); text-align:start; white-space:normal;
+  box-shadow:0 2px 6px #1118270a,0 12px 34px #11182721;
+}
+[data-theme=dark] #followup-tip { box-shadow:0 3px 8px #0002,0 14px 34px #0006 }
+#followup-summary { padding:6px 8px; }
+#followup-current { display:block; margin-bottom:3px; color:var(--ink); font-weight:600; }
+#followup-detail, #followup-preview { font-size:12px; }
+#followup-preview { display:block; padding:5px 8px; color:var(--ink); }
+#followup-actions { display:grid; gap:2px; }
+#followup-summary:not([hidden]) ~ #followup-actions:not([hidden]) {
+  padding-top:4px; margin-top:3px; border-top:1px solid var(--border-soft);
+}
+#followup-actions button {
+  display:flex; align-items:center; gap:8px; min-height:36px; padding:7px 9px;
+  border:0; border-radius:10px; background:transparent; color:var(--ink);
+  font:500 13px/1.4 var(--sans); cursor:pointer; text-align:start;
+}
+#followup-actions button::after {
+  content:""; flex:none; width:6px; height:6px; margin-inline:0 2px;
+  border:solid var(--ink-2); border-width:1.5px 1.5px 0 0; transform:rotate(45deg);
+}
+#inspection-shortcut { justify-content:space-between; }
+#followup-actions button:enabled:hover { background:var(--surface-warm); }
+#followup-actions button:focus-visible { outline-offset:-2px; }
+#followup-actions button:disabled { cursor:default; opacity:.55; }
+#route-receipt small {
+  margin-inline-start:auto; padding:3px 8px; border-radius:99px;
+  background:var(--clay-soft); color:var(--accent-text,var(--clay)); font:500 12px/1.4 var(--sans);
+}
 .followup-method { color: var(--ink-2); font: 11px/1.5 var(--sans); }
 #choice-followup:not(:empty) { margin: -10px 0 16px; color: var(--ink-2); font: 12px/1.5 var(--sans); }
 #empty-model-actions:not([hidden]) { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; padding: 8px 12px; font: 13px var(--sans); color: var(--ink-2); }
@@ -923,12 +957,16 @@ ${syntaxLicense}
 <style>${fontFacesCss}
 ${css}
 ${fs.readFileSync(path.join(here, 'dispatch.css'), 'utf8')}
+${fs.readFileSync(path.join(here, 'children.css'), 'utf8')}
 ${fs.readFileSync(path.join(here, 'task-tools.css'), 'utf8')}
+${fs.readFileSync(path.join(here, 'tool-loading.css'), 'utf8')}
 ${fs.readFileSync(path.join(here, 'sidebar.css'), 'utf8')}
 ${fs.readFileSync(path.join(here, 'conversation-menu.css'), 'utf8')}
 ${fs.readFileSync(path.join(here, 'quota.css'), 'utf8')}
 ${fs.readFileSync(path.join(here, 'inspection.css'), 'utf8')}
+${fs.readFileSync(path.join(here, 'approvals.css'), 'utf8')}
 ${fs.readFileSync(path.join(here, 'trail.css'), 'utf8')}
+${fs.readFileSync(path.join(here, 'panel-views.css'), 'utf8')}
 :root {
   --ef-contours-light: url("${efContoursLight}");
   --ef-contours-dark: url("${efContoursDark}");
@@ -1016,7 +1054,7 @@ ${dshLicense}
       <div class="ef-edge-wipe" id="ef-edge-wipe" aria-hidden="true"></div>
       <button id="ef-side-toggle" class="icon-btn ef-side-toggle" type="button" aria-pressed="false" title="收起 / 展开左侧历史栏" aria-label="收起 / 展开左侧历史栏">${toolbarIcon('M3 4.5h14v11H3zM8 4.5v11')}</button>
       <div class="route-control" id="route-control" hidden>
-        <span class="route-label">下一个派发任务给</span><div class="route-options" id="route-options" role="group" aria-label="选择下一个派发任务的执行器">
+        <span class="route-label">后续任务派给</span><div class="route-options" id="route-options" role="group" aria-label="选择本对话后续新任务的执行器">
           <button type="button" data-route-pick="codex" aria-pressed="false"><span id="route-codex-icon" aria-hidden="true"></span>Codex</button><button type="button" data-route-pick="dsh" aria-pressed="false" title="DeepSeek Harness"><svg class="route-dsh-icon" viewBox="100 140 900 790" aria-hidden="true"><path fill="currentColor" d="${dshSilhouette}"/></svg>DSH</button>
         </div>
         <span id="route-fast" hidden><span class="fast-group">
@@ -1024,7 +1062,6 @@ ${dshLicense}
             <span class="fast-word">Fast</span>${fastTrack()}
           </button><button type="button" class="speed-reset" data-reset-speed hidden title="恢复跟随 Codex 速度配置" aria-label="恢复跟随 Codex 速度配置">${toolbarIcon('M3.5 4.5v4h4M4 8a6.4 6.4 0 1 1 .9 6.1')}</button>
         </span></span>
-        <button type="button" id="route-receipt" hidden aria-haspopup="dialog" aria-controls="inspection-dialog">${toolbarIcon('M4.5 8a5.5 5.5 0 0 1 11 0c0 3.5.8 4.6 1.8 5.9H2.7C3.7 12.6 4.5 11.5 4.5 8ZM8 16a2.2 2.2 0 0 0 4 0')}<span></span></button>
         <div class="route-settings">
           <button id="model-settings-btn" type="button" aria-haspopup="dialog" aria-controls="model-settings" hidden>
             <svg viewBox="0 0 20 20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"><path d="m10 2 7 4v8l-7 4-7-4V6Zm-7 4 7 4 7-4m-7 4v8"/></svg>
@@ -1048,7 +1085,14 @@ ${dshLicense}
             ${toolbarIcon('M4.5 8a5.5 5.5 0 0 1 11 0c0 3.5.8 4.6 1.8 5.9H2.7C3.7 12.6 4.5 11.5 4.5 8ZM8 16a2.2 2.2 0 0 0 4 0')}
             ${toolbarIcon('M17.5 10a7.5 7.5 0 1 1-15 0 7.5 7.5 0 1 1 15 0ZM10 5.5V10l3 2')}
           </button>
-          <div id="followup-tip" role="tooltip" popover="manual" hidden><strong id="followup-current"></strong><span id="followup-detail"></span><button id="inspection-shortcut" type="button" hidden></button></div>
+          <div id="followup-tip" role="tooltip" popover="manual" hidden>
+            <div id="followup-summary"><strong id="followup-current"></strong><span id="followup-detail"></span></div>
+            <span id="followup-preview" hidden></span>
+            <div id="followup-actions" hidden>
+              <button id="route-receipt" type="button" aria-haspopup="dialog" aria-controls="inspection-dialog" hidden><span></span><small></small></button>
+              <button id="inspection-shortcut" type="button" aria-haspopup="dialog" aria-controls="inspection-dialog" hidden></button>
+            </div>
+          </div>
         </div>
         <button aria-label="自动跟随" id="follow-btn" class="follow-toggle" type="button" aria-pressed="true" title="新派单出现时自动切换并滚动到底部">
           <svg class="follow-glyph" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
@@ -1070,26 +1114,46 @@ ${dshLicense}
         </button>
           <span id="more-wrap"><button type="button" id="more-btn" class="icon-btn" aria-label="更多操作" aria-haspopup="menu" aria-controls="more-menu" aria-expanded="false">⋯</button>
             <span id="more-menu" role="menu" aria-label="更多操作" hidden>
-              <button role="menuitem" type="button" id="inspection-entry" hidden aria-haspopup="dialog" aria-controls="inspection-dialog">${toolbarIcon('M4.5 8a5.5 5.5 0 0 1 11 0c0 3.5.8 4.6 1.8 5.9H2.7C3.7 12.6 4.5 11.5 4.5 8ZM8 16a2.2 2.2 0 0 0 4 0')}<span></span><small></small></button>
-              <button role="menuitem" id="menu-check-update" title="检查插件更新" hidden>${toolbarIcon('M10 2.5v10m-4-4 4 4 4-4M3 13v3.5h14V13')}检查更新</button>
-              <button role="menuitem" type="button" id="menu-export-all" data-export-all aria-haspopup="dialog" hidden>${toolbarIcon('M10 2.5v10m-4-4 4 4 4-4M3 13v3.5h14V13')}导出整个 Antigravity 对话</button>
-              <button role="menuitem" data-target="workspace-btn" aria-haspopup="dialog" aria-controls="workspace-dialog" hidden>${workspaceIcon}当前工作区<span id="menu-workspace-value"></span></button>
-              <button role="menuitem" data-target="defaults-btn" aria-haspopup="dialog" aria-controls="defaults-dialog">${slidersIcon}新对话默认配置</button>
-              <button role="menuitem" data-target="language-btn" aria-haspopup="dialog" aria-controls="language-dialog">${languageIcon}Language / 语言</button>
-              <button role="menuitem" data-target="theme-btn">${toolbarIcon('M16.2 12.1A6.5 6.5 0 0 1 7.9 3.8a6.5 6.5 0 1 0 8.3 8.3z')}切换浅色 / 深色主题</button>
-              <button role="menuitem" data-target="refresh-btn">${toolbarIcon('M16.5 10a6.5 6.5 0 1 1-1.6-4.25M16.5 3.5v3.2h-3.2')}刷新</button>
-              <button role="menuitem" id="menu-detect" hidden>${toolbarIcon('M14 8.5a5.5 5.5 0 1 1-11 0 5.5 5.5 0 1 1 11 0Zm-1.5 4 4.5 4.5')}重新检测执行器</button>
+              <span class="more-section more-maintenance" role="group">
+                <button role="menuitem" type="button" id="menu-check-update" title="检查插件更新" hidden>${toolbarIcon('M2 10a8 8 0 1 0 16 0 8 8 0 1 0-16 0M10 14V6m-3.5 3.5L10 6l3.5 3.5')}检查更新</button>
+                <button role="menuitem" type="button" id="menu-tools" aria-haspopup="dialog" aria-controls="tools-dialog" hidden>${toolbarIcon('M3 5h14M3 10h14M3 15h14M7 3v4m6 1v4m-5 1v4')}工具加载与恢复</button>
+              </span>
+              <span class="more-section" role="group">
+                <button role="menuitem" type="button" id="native-entry" hidden aria-haspopup="dialog">${toolbarIcon('M4 5h9a5 5 0 0 1 0 10H8M8 1 4 5l4 4')}<span></span></button>
+                <button role="menuitem" type="button" id="menu-export-all" data-export-all title="导出整个 Antigravity 对话" aria-label="导出整个 Antigravity 对话" aria-haspopup="dialog" hidden>${toolbarIcon('M10 2.5v10m-4-4 4 4 4-4M3 13v3.5h14V13')}导出整个对话</button>
+                <button role="menuitem" type="button" id="access-entry" hidden aria-haspopup="dialog" aria-controls="session-access">${toolbarIcon('M5 8h10v9H5ZM7 8V6a3 3 0 0 1 6 0v2M10 12v2')}<span></span></button>
+                <button role="menuitem" type="button" id="inspection-entry" hidden aria-haspopup="dialog" aria-controls="inspection-dialog"><svg viewBox="100 140 900 790" aria-hidden="true"><path fill="currentColor" d="${dshSilhouette}"/></svg><span></span><small></small></button>
+              </span>
+              <span class="more-section more-settings" role="group">
+                <button role="menuitem" data-target="workspace-btn" aria-haspopup="dialog" aria-controls="workspace-dialog" hidden>${workspaceIcon}当前工作区<span id="menu-workspace-value"></span></button>
+                <button role="menuitem" data-target="defaults-btn" aria-haspopup="dialog" aria-controls="defaults-dialog">${slidersIcon}新对话默认配置</button>
+              </span>
+              <span class="more-section more-quick" role="group">
+                <span class="more-pair">
+                  <button role="menuitem" data-target="language-btn" aria-label="Language / 语言" title="Language / 语言" aria-haspopup="dialog" aria-controls="language-dialog">${languageIcon}中 / EN</button>
+                  <button role="menuitem" type="button" id="menu-theme" data-target="theme-btn"></button>
+                </span>
+                <span class="more-pair">
+                  <button role="menuitem" data-target="refresh-btn">${toolbarIcon('M16.5 10a6.5 6.5 0 1 1-1.6-4.25M16.5 3.5v3.2h-3.2')}刷新</button>
+                  <button role="menuitem" id="menu-detect" hidden>${toolbarIcon('M14 8.5a5.5 5.5 0 1 1-11 0 5.5 5.5 0 1 1 11 0Zm-1.5 4 4.5 4.5')}重新检测执行器</button>
+                </span>
+              </span>
             </span>
           </span>
       </div>
     </header>
+    <dialog id="session-access" class="choice pv" aria-labelledby="session-access-title">
+      <div class="choice-head pv-head"><span class="pv-badge"><svg class="pv-icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M12 2 4 5v6c0 5 4 9 8 11 4-2 8-6 8-11V5Zm-4 10 3 3 5-6"/></svg></span><div><h2 id="session-access-title" tabindex="-1" autofocus></h2><small>对所有聊天生效</small></div>${settingsClose}</div>
+      <form data-grant hidden></form><p role="status" aria-live="polite"></p>
+    </dialog>
     <dialog id="inspection-dialog" aria-labelledby="inspection-title">
       <div class="iw-top"><div class="iw-row">
         <svg class="iw-brand" viewBox="0 0 24 24" aria-hidden="true"><use href="#dsh-official"/></svg>
         <div><h2 id="inspection-title"></h2><small id="iw-owner"></small></div>
         <button type="button" id="iw-close" data-operation="close" autofocus>×</button></div>
-        <nav><button type="button"></button><button type="button" data-operation="schedules"></button><button type="button"></button></nav>
+        <nav><button type="button"></button><button type="button" data-operation="schedules"></button><button type="button"></button><button type="button" data-operation="approvals"></button></nav>
       </div>
+      <div id="iw-approvals" hidden></div>
       <div id="iw-content"></div>
       <div id="iw-foot"><div id="iw-status" role="status"></div><div id="iw-actions"></div></div>
     </dialog>
@@ -1123,11 +1187,12 @@ ${dshLicense}
       </details>
     </div>
 
+    <div id="single-owner" hidden><button type="button" id="single-heading" aria-controls="task-picker" aria-expanded="false"></button><span class="session-owner"></span></div>
     <section id="multi-task-deck" aria-labelledby="mt-heading" hidden>
-      <div class="mt-deck-head"><button type="button" id="mt-heading" aria-controls="multi-deck-list" aria-expanded="true">本对话任务</button><span id="multi-deck-summary"></span>
-        <button id="mt-expand-btn" type="button" aria-controls="multi-deck-list" aria-expanded="false" hidden>展开全部</button>
-        <button id="mt-history-btn" type="button" aria-controls="task-picker" aria-expanded="false">历史${pickerChevron}</button>
+      <div class="mt-deck-head"><button type="button" id="mt-heading" aria-controls="task-picker" aria-expanded="false">本对话任务</button><span id="multi-deck-summary"></span><span id="session-owner" class="session-owner" hidden></span>
+        <button id="mt-expand-btn" type="button" aria-controls="multi-deck-list" aria-expanded="false" hidden>展开本页</button>
       </div>
+      <div id="deck-pages" hidden></div>
       <div id="multi-deck-list" class="mt-deck-list"></div>
       <div id="mt-divider" role="separator" aria-orientation="horizontal" aria-valuemin="56" tabindex="0" aria-label="调整任务列表高度" title="上下拖动调整高度，双击重置"></div>
     </section>
@@ -1139,6 +1204,52 @@ ${dshLicense}
     <div id="release-update" class="update-bar" role="status" hidden>
       <span id="release-message"></span><button type="button" id="release-action" hidden></button>
     </div>
+    <dialog id="tools-dialog" class="choice" aria-labelledby="tools-loading-title" aria-describedby="tools-count">
+      <header class="tl-head">
+        <span class="tl-emblem" data-tl-icon="tune"></span>
+        <button type="button" id="tools-back" class="tl-icon" data-tl-icon="back" aria-label="返回工具名单" hidden></button>
+        <div>
+          <h2 id="tools-loading-title" tabindex="-1" autofocus>工具加载与恢复</h2>
+          <div id="tools-count"></div>
+        </div>
+        <button type="button" id="tools-close" class="tl-icon" data-tl-icon="x" aria-label="关闭"></button>
+      </header>
+      <div id="tools-details">
+        <div id="tools-tabs" role="tablist" aria-label="加载方式">
+          <button type="button" id="tools-eager" role="tab" aria-controls="tools-list">预加载<b></b></button>
+          <button type="button" id="tools-lazy" role="tab" aria-controls="tools-list">按需加载<b></b></button>
+          <button type="button" id="tools-disabled" role="tab" aria-controls="tools-list">禁用<b></b></button>
+        </div>
+        <div id="tools-list" role="tabpanel" tabindex="0"></div>
+      </div>
+      <div id="tools-status"><span data-tl-icon="info"></span><span></span></div>
+      <div class="tl-foot" id="tools-overview">
+        <span class="tl-meta" id="tools-migration" title="已迁移旧版的全量预加载设置。" hidden><span data-tl-icon="ok"></span>已迁移旧版设置</span>
+        <button type="button" class="tl-primary" id="tools-recover">检查与恢复<span data-tl-icon="forward"></span></button>
+      </div>
+      <div id="tools-guide" hidden>
+        <h3><span>1</span>检查宿主</h3>
+        <p>在 dropped 列表中查找缺失的工具名。</p>
+        <div class="tl-cmd" id="tools-doctor"></div>
+        <h3><span>2</span><span id="tools-mode"></span></h3>
+        <p id="tools-advice"></p>
+        <div class="tl-cmd" id="tools-preview"></div>
+        <details id="tools-hint">
+          <summary><span data-tl-icon="right"></span><span id="tools-apply-label"></span></summary>
+          <p>修改会影响所有聊天。等任务结束并确认预览结果后，在第二条命令末尾加上 --apply 再运行，然后手动刷新 Monitor。</p>
+          <div id="tools-undo" hidden>
+            <p>如需撤销，用下面的命令预览。确认后，同样加上 --apply 再运行。</p>
+            <div class="tl-cmd" id="tools-rollback"></div>
+          </div>
+        </details>
+        <pre id="tools-steps" tabindex="0" hidden></pre>
+      </div>
+      <div class="tl-foot" id="tools-actions" hidden>
+        <span class="tl-meta"><span data-tl-icon="shield"></span>仅检查和预览</span>
+        <button type="button" class="tl-primary" id="tools-copy" title="复制检查和预览命令"><span data-tl-icon="copy"></span>复制两条命令</button>
+      </div>
+      <div id="tools-feedback" role="status"></div>
+    </dialog>
     <dialog id="release-dialog" class="choice release-dialog" aria-labelledby="release-label release-title">
       <div class="release-edition"><span id="release-label">Monitor 有新版本</span><small id="release-current"></small></div>
       <h2 id="release-title" tabindex="-1" autofocus></h2>
@@ -1164,14 +1275,17 @@ ${dshLicense}
     </dialog>
     <div id="service-update" class="route-notice" role="status" hidden>监控服务仍在使用旧版。重新加载 Monitor MCP 或重启 Antigravity 即可启用对话隔离和历史搜索。</div>
     <div id="mixed-route" class="mixed-route" hidden></div>
-    <button type="button" id="reopen-choice" class="reopen-choice" hidden>待派任务 · 选择执行器</button>
+    <button type="button" id="reopen-choice" class="reopen-choice" hidden>为待派任务选择执行器</button>
     <span id="session-feedback" role="status" aria-atomic="true"></span>
     <div id="conversation-menu" role="menu" aria-label="对话操作" hidden>
       <button type="button" role="menuitem" data-copy-session hidden>${toolbarIcon('M8.5 7h7A1.5 1.5 0 0 1 17 8.5v7a1.5 1.5 0 0 1-1.5 1.5h-7A1.5 1.5 0 0 1 7 15.5v-7A1.5 1.5 0 0 1 8.5 7ZM4 13a1.5 1.5 0 0 1-1-1.5v-7A1.5 1.5 0 0 1 4.5 3h7A1.5 1.5 0 0 1 13 4')}复制 Session ID</button>
       <button type="button" role="menuitem" data-export-session aria-haspopup="dialog" hidden>${toolbarIcon('M10 2.5v10m-4-4 4 4 4-4M3 13v3.5h14V13')}导出完整子会话</button>
       <div role="separator" hidden></div>
       <button type="button" role="menuitem" id="menu-watch-task" hidden aria-haspopup="dialog">${toolbarIcon('M4.5 8a5.5 5.5 0 0 1 11 0c0 3.5.8 4.6 1.8 5.9H2.7C3.7 12.6 4.5 11.5 4.5 8ZM8 16a2.2 2.2 0 0 0 4 0')}<span></span></button>
+      <button type="button" role="menuitem" id="menu-task-info" aria-expanded="false" aria-controls="task-info"></button>
+      <pre id="task-info" hidden tabindex="0"></pre>
       <button type="button" role="menuitem" data-menu-stop disabled><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><rect x="4.5" y="4.5" width="11" height="11" rx="2"/></svg><span data-stop-label>中止本单</span></button>
+      <p id="schedule-stop-hint" class="schedule-stop-hint" hidden></p>
       <button type="button" role="menuitem" data-menu-delete>${trashIcon}永久删除此对话</button>
       <p data-stop-error role="alert" hidden></p>
     </div>
@@ -1194,9 +1308,8 @@ ${dshLicense}
       <p data-delete-error role="alert" hidden></p>
       <div class="delete-actions"><button type="button" data-delete-cancel autofocus>取消</button><button type="button" data-delete-confirm disabled>永久删除</button></div>
     </dialog>
-    <dialog id="model-settings" class="choice" aria-labelledby="model-title">
-      <div class="choice-head"><h2 id="model-title" tabindex="-1" autofocus>Codex 模型</h2>
-        <form method="dialog"><button class="choice-later">关闭</button></form></div>
+    <dialog id="model-settings" class="choice pv" aria-labelledby="model-title">
+      <div class="choice-head pv-head"><button type="button" class="pv-back" aria-label="返回"><svg class="pv-icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M20 12H4m6-6-6 6 6 6"/></svg></button><div><h2 id="model-title" tabindex="-1" autofocus>Codex 模型</h2></div>${settingsClose}</div>
       <div id="model-policy" role="group" aria-label="模型策略">
         <button type="button" data-model-policy="inherit_only" aria-pressed="true">跟随配置</button>
         <button type="button" data-model-policy="allow_override" aria-pressed="false">自定义</button>
@@ -1246,20 +1359,20 @@ ${dshLicense}
         <p id="model-status" class="choice-notice" role="status" hidden></p>
       </div>
       <div class="model-settings-footer">
+        <small id="model-scope"></small>
         <button id="model-confirm" type="button">确认</button>
       </div>
     </dialog>
-    <dialog id="dispatch-tools" class="choice" aria-labelledby="tools-title">
-      <div class="choice-head"><h2 id="tools-title" tabindex="-1" autofocus></h2><form method="dialog"><button class="choice-later" aria-label="关闭" title="关闭"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-width="1.8" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg></button></form></div>
+    <dialog id="dispatch-tools" class="choice pv" aria-labelledby="tools-title">
+      <div class="choice-head pv-head"><button type="button" class="pv-back" aria-label="返回"><svg class="pv-icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M20 12H4m6-6-6 6 6 6"/></svg></button><div><h2 id="tools-title" tabindex="-1" autofocus></h2></div>${settingsClose}</div>
       <div id="tools-body"></div><p role="status" id="tools-message"></p>
     </dialog>
-    <dialog id="workspace-dialog" class="choice" aria-labelledby="workspace-title" aria-describedby="workspace-note">
-      <div class="choice-head"><h2 id="workspace-title" tabindex="-1" autofocus>当前对话的工作区</h2>
-        <form method="dialog"><button class="choice-later">关闭</button></form></div>
-      <p id="workspace-note">仅影响本对话新派的 Git 任务。运行中和续跑的任务沿用原目录。</p>
+    <dialog id="workspace-dialog" class="choice pv" aria-labelledby="workspace-title" aria-describedby="workspace-note">
+      <div class="choice-head pv-head"><span class="pv-badge"><svg class="pv-icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M3 7v12h18V6H11L9 4H3ZM3 9h18"/></svg></span><div><h2 id="workspace-title" tabindex="-1" autofocus>当前对话的工作区</h2><small>仅影响新派的 Git 任务</small></div>${settingsClose}</div>
+      <div class="workspace-scroll">
       <div class="workspace-options">
         <button type="button" data-chat-ws="auto" aria-pressed="false">
-          <span>智能决定</span><small>项目空闲时可原地编辑，并发写入时使用 Worktree。</small>
+          <span>智能决定</span><small>空闲时原地编辑，并发写入时使用 Worktree。</small>
         </button>
         <button type="button" data-chat-ws="in-place" aria-pressed="false">
           <span>始终原地</span><small>直接修改当前项目的文件。</small>
@@ -1268,32 +1381,57 @@ ${dshLicense}
           <span>始终 Worktree</span><small>在独立的 Git 工作副本中编辑。</small>
         </button>
       </div>
-      <button type="button" class="defaults-model-btn extra-link" data-dsh-options="chat">DSH 工作区与长期目标</button>
+      <div class="pv-note workspace-note"><svg class="pv-icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0ZM12 11v5M12 8v.2"/></svg><span><span id="workspace-description"></span> <span id="workspace-note">运行中和续跑的任务保留原目录。</span></span></div>
+      <details id="workspace-location" hidden></details>
+      <details id="workspace-advanced" open hidden>
+        <summary>${slidersIcon}<span></span><small></small></summary>
+        <div class="location-body">
+          <p id="parallel-writes-warning"></p>
+          <label><input type="checkbox" role="switch" id="parallel-writes" aria-describedby="parallel-writes-warning"><span></span></label>
+        </div>
+      </details>
+      </div>
+      <button type="button" class="settings-link" data-dsh-options="chat">${slidersIcon}<span>DSH 工作区与长期目标</span><svg class="pv-icon" aria-hidden="true" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></svg></button>
       <p id="workspace-status" class="choice-notice" role="status" hidden></p>
     </dialog>
-    <dialog id="defaults-dialog" class="choice" aria-labelledby="defaults-title">
-      <div class="choice-head"><h2 id="defaults-title" tabindex="-1" autofocus>新对话默认配置</h2>
-        <form method="dialog"><button class="choice-later">关闭</button></form></div>
+    <dialog id="defaults-dialog" class="choice pv" aria-labelledby="defaults-title">
+      <div class="choice-head pv-head"><span class="pv-badge"><svg class="pv-icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M3 6h4m4 0h10M3 12h11m4 0h3M3 18h4m4 0h10M7 6a2 2 0 1 0 4 0 2 2 0 1 0-4 0M14 12a2 2 0 1 0 4 0 2 2 0 1 0-4 0M7 18a2 2 0 1 0 4 0 2 2 0 1 0-4 0"/></svg></span><div><h2 id="defaults-title" tabindex="-1" autofocus>新对话默认配置</h2><small>通用设置与执行器偏好</small></div>${settingsClose}</div>
+      <div class="pv-tabs" id="defaults-tabs" role="tablist" aria-labelledby="defaults-title">
+        <button type="button" id="defaults-tab-general" role="tab" aria-controls="defaults-page-general" data-default-tab="general" aria-selected="true" tabindex="0">通用</button>
+        <button type="button" id="defaults-tab-codex" role="tab" aria-controls="defaults-page-codex" data-default-tab="codex" aria-selected="false" tabindex="-1">Codex</button>
+        <button type="button" id="defaults-tab-dsh" role="tab" aria-controls="defaults-page-dsh" data-default-tab="dsh" aria-selected="false" tabindex="-1">DSH</button>
+      </div>
       <div id="defaults-body">
-        <section class="model-section" aria-labelledby="defaults-exec-label">
+        <div id="defaults-page-general" class="pv-page" role="tabpanel" aria-labelledby="defaults-tab-general">
+          <section id="defaults-policy" class="model-section" aria-labelledby="defaults-policy-label" hidden>
+          <div class="model-field-heading"><span id="defaults-policy-label">派单策略</span></div>
+          <div class="defaults-seg" role="group" aria-labelledby="defaults-policy-label" aria-describedby="defaults-policy-note">
+            <button type="button" data-dispatch-policy="proactive" aria-pressed="false">主动派单</button>
+            <button type="button" data-dispatch-policy="on-demand" aria-pressed="false">仅点名派单</button>
+          </div>
+          <small class="model-note" id="defaults-policy-note" aria-live="polite"></small>
+        </section>
+          <section class="model-section" aria-labelledby="defaults-exec-label">
           <div class="model-field-heading"><span id="defaults-exec-label">默认执行器</span></div>
           <div class="defaults-seg" role="group" aria-labelledby="defaults-exec-label">
             <button type="button" data-default-exec="ask" aria-pressed="true">首单询问</button>
             <button type="button" data-default-exec="codex" aria-pressed="false">Codex</button>
             <button type="button" data-default-exec="dsh" aria-pressed="false">DSH</button>
           </div>
-          <small class="model-note">选定执行器后，新对话首单直接启动。只有一个可用时会自动使用它。</small>
+          <small class="model-note">需要派单时使用此选择。只有一个执行器可用时会自动使用它。</small>
         </section>
-        <section class="model-section" aria-labelledby="defaults-ws-label">
+          <section class="model-section" aria-labelledby="defaults-ws-label">
           <div class="model-field-heading"><span id="defaults-ws-label">默认工作区（Git 仓库）</span></div>
-          <div class="defaults-seg" role="group" aria-labelledby="defaults-ws-label">
+          <div class="defaults-seg" role="group" aria-labelledby="defaults-ws-label" aria-describedby="defaults-ws-note">
             <button type="button" data-default-ws="auto" aria-pressed="false">智能决定</button>
             <button type="button" data-default-ws="in-place" aria-pressed="false">始终原地</button>
             <button type="button" data-default-ws="worktree" aria-pressed="true">始终 Worktree</button>
           </div>
-          <small class="model-note">原地编辑会直接改动项目文件。智能模式下，项目空闲时可原地编辑，并发写入时使用 Worktree。</small>
+          <small class="model-note" id="defaults-ws-note" aria-live="polite"></small>
         </section>
-        <section class="model-section" aria-labelledby="defaults-speed-label">
+        </div>
+        <div id="defaults-page-codex" class="pv-page" role="tabpanel" aria-labelledby="defaults-tab-codex" hidden>
+          <section class="model-section" aria-labelledby="defaults-speed-label">
           <div class="model-field-heading"><span id="defaults-speed-label">Codex 默认速度</span></div>
           <div class="defaults-seg" role="group" aria-labelledby="defaults-speed-label">
             <button type="button" data-default-speed="inherit" aria-pressed="true">随配置</button>
@@ -1301,15 +1439,27 @@ ${dshLicense}
             <button type="button" data-default-speed="fast" aria-pressed="false">Fast</button>
           </div>
         </section>
-        <section id="defaults-transport" class="model-section" aria-labelledby="defaults-transport-label" hidden>
+          <section id="defaults-transport" class="model-section" aria-labelledby="defaults-transport-label" hidden>
           <div class="model-field-heading"><span id="defaults-transport-label">Codex 传输模式</span></div>
-          <div class="defaults-seg" role="group" aria-labelledby="defaults-transport-label">
+          <div class="defaults-seg" role="group" aria-labelledby="defaults-transport-label" aria-describedby="defaults-transport-note">
             <button type="button" data-codex-transport="app-server">app-server</button>
             <button type="button" data-codex-transport="exec">exec</button>
           </div>
-          <small class="model-note">所有对话的新派单和续派都会使用此模式。默认用 app-server，若服务商仅支持命令行，可选 exec。exec 不支持运行中插话。</small>
+          <small class="model-note" id="defaults-transport-note"><strong>所有对话的新派单和续派都生效。</strong> <span id="defaults-transport-detail" aria-live="polite"></span></small>
         </section>
-        <section id="defaults-receipts" class="model-section" aria-labelledby="defaults-receipt-label" hidden>
+          <section id="defaults-auto-read" class="model-section" aria-labelledby="auto-read-label" hidden>
+          <button type="button" id="codex-auto-read" class="model-field-heading fast-switch" role="switch" aria-checked="false" aria-labelledby="auto-read-label" aria-describedby="auto-read-note">
+            <span id="auto-read-label">Codex 派单成功后自动标为已读</span>
+            <span class="fast-track" aria-hidden="true"><span class="fast-thumb"></span></span>
+          </button>
+          <small class="model-note" id="auto-read-note" aria-live="polite"></small>
+        </section>
+          <div class="defaults-model-links"><button type="button" class="defaults-model-btn" data-open-global-model="codex" aria-controls="model-settings" aria-haspopup="dialog">
+              <span class="pv-badge"><svg class="pv-icon" aria-hidden="true" viewBox="0 0 24 24"><path d="m12 3 10 5-10 5L2 8Zm-10 9 10 5 10-5M2 16l10 5 10-5"/></svg></span><span>默认模型与思考强度<small id="defaults-codex-summary">跟随配置，思考强度：智能分档</small></span><svg class="pv-icon" aria-hidden="true" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></svg>
+            </button></div>
+        </div>
+        <div id="defaults-page-dsh" class="pv-page" role="tabpanel" aria-labelledby="defaults-tab-dsh" hidden>
+          <section id="defaults-receipts" class="model-section" aria-labelledby="defaults-receipt-label" hidden>
           <div class="model-field-heading"><span id="defaults-receipt-label">DSH 全局默认回执</span></div>
           <div class="defaults-seg" role="group" aria-labelledby="defaults-receipt-label">
             <button type="button" data-default-receipt="normal">正常通知</button>
@@ -1317,20 +1467,16 @@ ${dshLicense}
           </div>
           <small class="model-note">对继承全局设置的聊天生效。静默仅跳过事件模式的普通成功通知。</small>
         </section>
-        <section class="model-section" aria-labelledby="defaults-models-label">
-          <div class="model-field-heading"><span id="defaults-models-label">默认模型与思考强度</span></div>
-          <div class="defaults-model-links">
-            <button type="button" class="defaults-model-btn" data-open-global-model="codex" aria-haspopup="dialog" aria-controls="model-settings">
-              <span>Codex 默认模型 / 强度</span><small id="defaults-codex-summary">跟随配置 · 智能分档</small>
+          <div class="defaults-model-links"><button type="button" class="defaults-model-btn" data-open-global-model="dsh" aria-controls="model-settings" aria-haspopup="dialog">
+              <span class="pv-badge"><svg class="pv-icon" aria-hidden="true" viewBox="0 0 24 24"><path d="m12 3 10 5-10 5L2 8Zm-10 9 10 5 10-5M2 16l10 5 10-5"/></svg></span><span>默认模型与思考强度<small id="defaults-dsh-summary">跟随配置，思考强度：智能分档</small></span><svg class="pv-icon" aria-hidden="true" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></svg>
             </button>
-            <button type="button" class="defaults-model-btn" data-dsh-options="global">DSH 工作区与长期目标</button>
-            <button type="button" class="defaults-model-btn" data-open-global-model="dsh" aria-haspopup="dialog" aria-controls="model-settings">
-              <span>DSH 默认模型 / 强度</span><small id="defaults-dsh-summary">跟随配置 · 智能分档</small>
-            </button>
-          </div>
-        </section>
+            <button type="button" class="defaults-model-btn" data-dsh-options="global" aria-controls="dispatch-tools" aria-haspopup="dialog">
+              <span class="pv-badge"><svg class="pv-icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M3 7v12h18V6H11L9 4H3ZM3 9h18"/></svg></span><span>工作区与长期目标<small id="defaults-workspace-summary">Agent 模式与审查权限</small></span><svg class="pv-icon" aria-hidden="true" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></svg>
+            </button></div>
+        </div>
       </div>
       <div class="model-settings-footer">
+        <small id="defaults-pending"></small>
         <p id="defaults-status" class="choice-notice" role="status" hidden></p>
         <button id="defaults-confirm" type="button">保存</button>
       </div>
@@ -1346,6 +1492,7 @@ ${dshLicense}
       <small class="model-note" id="pending-receipt-hint" hidden></small>
       <p id="choice-model" class="choice-note" hidden></p>
       <p id="choice-worktree" class="choice-note" hidden></p>
+      <label class="workspace-warning" hidden><input id="workspace-exception" type="checkbox"><span></span></label>
       <div class="choice-actions">
         <button type="button" data-pick="codex" class="choice-pick" aria-label="派给 Codex"><span class="pick-medal" id="choice-codex" aria-hidden="true"></span><span class="pick-name">派给 Codex<small>Codex CLI</small></span><span class="pick-arrow">${arrow}</span></button>
         <button type="button" data-pick="dsh" class="choice-pick" aria-label="派给 DSH"><span class="pick-medal" id="choice-dsh" aria-hidden="true"></span><span class="pick-name">派给 DSH<small>DeepSeek Harness</small></span><span class="pick-arrow">${arrow}</span></button>
@@ -1356,7 +1503,7 @@ ${dshLicense}
         ${fastControl("本单 Codex Fast")}
       </div>
       <p class="choice-note">本对话会记住选择，之后可在顶栏改派。</p>
-      <button type="button" class="extra-link defaults-model-btn" data-dsh-options="chat">DSH 工作区与长期目标</button>
+      <button type="button" class="settings-link extra-link" data-dsh-options="chat">${slidersIcon}<span>DSH 工作区与长期目标</span></button>
       <div id="choice-notice" class="choice-notice" role="status"></div>
       <div class="choice-footer">
         <button id="cancel-pending" type="button">${trashIcon}撤销这笔待派单</button>
@@ -1374,6 +1521,7 @@ ${dshLicense}
       <div id="chat-scroll" class="chat-scroll">
         <div id="chat-feed" class="chat-feed"></div>
       </div>
+      <div id="branch-dock"></div>
     </div>
     <div id="cli-footer" class="cli-footer">
       <button class="cli-badge" id="cli-badge" type="button" aria-haspopup="dialog" hidden>

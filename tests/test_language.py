@@ -326,7 +326,7 @@ async function start(){
   for(const b of q('#first-choice').querySelectorAll('button:not([hidden])')){
     const rect=b.getBoundingClientRect();if(rect.width)check(rect.left>=0&&rect.right<=361,'clipped first-dispatch action');
   }
-  check(q('#choice-followup').textContent==='Follow-up · Timer follow-up','pending dispatch mode');
+  check(q('#choice-followup').textContent==='Follow-up: Timer follow-up','pending dispatch mode');
   check(q('#choice-summary').textContent===raw,'prompt translated');
   q('#first-choice [data-open-language]').click();q('[data-language="en"]').click();
   delete state.pending_choice;push();
@@ -342,7 +342,8 @@ async function start(){
   await change('zh-CN');
   check(q('#choice-title').textContent==='这次任务派给谁？','switch back');
   frame.style.width='1000px';
-  await until(()=>q('#language-btn').getBoundingClientRect().width>0,'wide language entry');
+  // Endfield slim 2-row header keeps language switch inside #more-menu on wide panes too
+  await until(()=>q('#more-btn').getBoundingClientRect().width>0,'wide language entry');
   turn.followup_mode='timer';push();
   await until(()=>q('#followup-current').textContent==='定时跟进','update after changing method');
   checkFollowup('定时跟进');

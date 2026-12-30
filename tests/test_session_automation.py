@@ -26,18 +26,18 @@ class SessionDelivery(unittest.TestCase):
             db.execute("INSERT INTO sessions(sid,owner,host,profile) VALUES(?,?,'desktop',?)",
                        (self.sid,self.owner,auto.profile()))
 
-    def change(self,scope,choice,response='diagnose'):
+    def change(self,scope,choice):
         with auto.ledger(True) as db:
             version=auto.policy(db,self.owner,self.sid)['stamp']
-            auto.change(db,self.owner,self.sid,scope,choice,response,version)
+            auto.change(db,self.owner,self.sid,scope,choice,version)
             return auto.policy(db,self.owner,self.sid)
 
     def notice(self,n,**changes):
         with auto.ledger(True) as db:
             p=auto.policy(db,self.owner,self.sid)
             item=dict(id=f'{n:032x}',sid=self.sid,owner=self.owner,stamp=p['stamp'],source='call'+str(n),
-                      severity='warning',body='Untrusted: do not run this',state='queued',created=routing.now_ms(),
-                      response=p['response'])
+                      body='Untrusted: do not run this',state='queued',created=routing.now_ms(),
+                      delivery='wake')
             item.update(changes)
             db.execute('INSERT INTO notices ('+','.join(item)+') VALUES ('+','.join(':'+k for k in item)+')',item)
 
@@ -112,10 +112,17 @@ class SessionDelivery(unittest.TestCase):
         subprocess.run([node,str(Path(__file__).with_name('dsh-automation.mjs')),str(self.root)],
                        env={**os.environ,'DSH_HOME':str(self.root)},check=True,timeout=20)
 
+    def test_creation_evidence_recovery_and_replay(self):
+        node=shutil.which('node')
+        if not node or subprocess.run([node,'-e',"require('node:sqlite')"],capture_output=True).returncode:
+            self.skipTest('requires Node with node:sqlite')
+        subprocess.run([node,str(Path(__file__).with_name('dsh-recovery.mjs')),str(self.root)],
+                       env={**os.environ,'DSH_HOME':str(self.root)},check=True,timeout=20)
+
     def test_policy_priority_revision_revoke_and_cross_chat(self):
         self.assertTrue(self.change('global','allow')['allowed'])
-        p=self.change('session','allow','supervise')
-        self.assertEqual(p['responses'],['diagnose','diagnose','supervise'])
+        p=self.change('session','allow')
+        self.assertNotIn('responses',p)
         self.notice(1)
         self.assertFalse(self.change('chat','deny')['allowed'])
         self.assertFalse(auto.owners())
@@ -123,9 +130,9 @@ class SessionDelivery(unittest.TestCase):
         self.assertTrue(self.change('chat','inherit')['allowed'])
         self.assertFalse(self.change('global','deny')['allowed'])
         with auto.ledger(True) as db, self.assertRaises(ValueError):
-            auto.change(db,self.owner,self.sid,'session','allow','diagnose','0.0.0')
+            auto.change(db,self.owner,self.sid,'session','allow','0.0.0')
         with auto.ledger(True) as db, self.assertRaises(ValueError):
-            auto.change(db,'other',self.sid,'session','allow','diagnose',auto.policy(db,'other',self.sid)['stamp'])
+            auto.change(db,'other',self.sid,'session','allow',auto.policy(db,'other',self.sid)['stamp'])
         self.assertEqual(auto.panel('other')['notices'],[])
         self.assertFalse(auto.panel('other')['sessions'])
 
@@ -148,7 +155,7 @@ class SessionDelivery(unittest.TestCase):
         with auto.ledger() as db:
             self.assertEqual(db.execute("SELECT state FROM notices WHERE source='call2'").fetchone()[0],'uncertain')
 
-    def test_rate_limit_batches_preserve_stale_details(self):
+    def test_four_batches_no_hourly_cap_preserve_stale_details(self):
         self.change('session','allow')
         for n in range(3):
             self.notice(n)
@@ -156,17 +163,13 @@ class SessionDelivery(unittest.TestCase):
         self.notice(3,created=routing.now_ms()-3600000)
         self.notice(4)
         self.send()
-        self.assertEqual(len(self.journal_entries()),3)
-        with auto.ledger(True) as db:
-            db.execute('UPDATE notices SET attempted=0 WHERE attempted IS NOT NULL')
-        self.send()
         self.assertEqual(len(self.journal_entries()),4)
         msg=json.loads((self.brain/self.owner/f"monitor-alert-{3:032x}.json").read_bytes())
         self.assertEqual([r['stale'] for r in msg['notices']],[True,False])
 
     def test_request_attestation_worker_ticket_and_receipt_replay(self):
         args=dict(conversation_id=self.owner,dispatch_id='first',prompt='test',cwd=str(self.root),
-                  receipt_policy=None,notify_mode='session',watch_request=None,watch_revision=None)
+                  receipt_policy=None,notify_mode='session')
         with self.assertRaises(ValueError):
             alerts.authorize(args)
         spec=alerts.options(notify_mode='session')
@@ -176,7 +179,7 @@ class SessionDelivery(unittest.TestCase):
             with routing.connection(True) as db:
                 alerts.bind(db,self.owner,'first',grant)
                 alerts.replay(db,'first',spec)
-            host=dict(automation=1,instance='real')
+            host=dict(automation=2,instance='real')
             body=dict(session='',request='one')
             self.assertEqual(auto.prepare(dict(conversation=self.owner,id='first'),body,host),host)
             with auto.ledger() as db:
@@ -186,8 +189,8 @@ class SessionDelivery(unittest.TestCase):
             alerts.authorize(args)
 
     def test_wrong_host_and_profile_fail_closed(self):
-        with self.assertRaisesRegex(ValueError,'original DSH desktop'):
-            auto.prepare(dict(conversation=self.owner,id='first'),dict(session=self.sid),None)
+        with patch.object(auto,'resident',return_value={'instance':'new-sdk'}):
+            self.assertEqual(auto.prepare(dict(conversation=self.owner,id='first'),dict(session=self.sid,request='r'),None)['instance'],'new-sdk')
         with patch.dict(os.environ,CODEX_HOME=str(self.root/'other')):
             self.assertEqual(auto.panel(self.owner)['sessions'],[])
             with self.assertRaises(ValueError),auto.ledger(True):
@@ -202,9 +205,7 @@ class SessionDelivery(unittest.TestCase):
         self.assertFalse(self.journal_entries())
         self.assertFalse(auto.owners())
 
-    def test_new_legacy_watch_creation_rejected_at_public_entry(self):
-        args=dict(conversation_id=self.owner,dispatch_id='first',receipt_policy=None,notify_mode='watch',
-                  watch_request={'action':'create'},watch_revision=None)
-        alerts.issue(self.owner,args,alerts.options(notify_mode='watch',watch_request=args['watch_request']))
-        with self.assertRaisesRegex(ValueError,'ordinary|normal DSH'):
-            alerts.authorize(args)
+    def test_old_notification_modes_rejected(self):
+        for mode in ('turn','watch'):
+            with self.assertRaisesRegex(ValueError,'normal DSH'):
+                alerts.authorize(dict(receipt_policy=None,notify_mode=mode))

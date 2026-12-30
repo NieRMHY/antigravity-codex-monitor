@@ -1,8 +1,10 @@
-import { foreignTurnInput, enableTurn, watchNative, orphanWatch } from './dsh-alerts.mjs';
-import { attachAutomation } from './dsh-automation.mjs';
+import { controlFor, trackTree } from './dsh-stop.mjs';
+import { attachAutomation, reconcileInbox } from './dsh-automation.mjs';
+import { setTimeout as delay } from 'node:timers/promises';
 import { randomUUID } from 'node:crypto';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { mkdir, readFile, realpath, stat, writeFile, rename, unlink } from 'node:fs/promises';
+import { existsSync, realpathSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, dirname, join, isAbsolute, relative, sep } from 'node:path';
 import { watchSteer } from './dsh-steer.mjs';
@@ -10,9 +12,13 @@ import { watchChanges } from './dsh-file-changes.mjs';
 import { resolveModelTarget } from './dsh-effort.mjs';
 import { scopeCompaction, withdrawRejected } from './dsh-compaction.mjs';
 import { driveGoal } from './dsh-goal.mjs';
+import { listenApprovals, approvalPolicy } from './dsh-approval.mjs';
 import { bridgeQuestion } from './dsh-questions.mjs';
 
-export const home = join(process.env.DSH_HOME || join(homedir(), '.dsh'), 'antigravity-monitor');
+// Match the Python ledger's resolved profile root (macOS /var and /tmp
+// aliases). Descendants still undergo the strict no-redirection checks.
+const profileRoot = process.env.DSH_HOME || join(homedir(), '.dsh');
+export const home = join(existsSync(profileRoot) ? realpathSync(profileRoot) : profileRoot, 'antigravity-monitor');
 const valid = /^session-[a-zA-Z0-9_-]{1,128}$/;
 const busy = new Set();
 const switching = new AsyncLocalStorage();
@@ -52,7 +58,7 @@ const ranks = new Map([['read-only', 0], ['workspace-write', 1], ['danger-full-a
 
 // Desktop can expose the native read-only sandbox without a preset of that name.
 // Use the same durable, session-scoped events as DSH's two policy setters.
-function applyAccess(ctx, session, r) {
+export function applyAccess(ctx, session, r) {
   const presets = ctx.get('permissionPresets');
   const sandbox = ctx.get('sandboxPolicy');
   const effective = () => sandbox.overrideOf(session) ?? sandbox.defaultMode;
@@ -67,6 +73,10 @@ function applyAccess(ctx, session, r) {
   }
   if (!desired && !(ranks.get(effective()) <= limit)) desired = ceiling;
   const fallback = desired === 'read-only' && !presets.names.includes('read-only');
+  // DSH derives 'custom' for workspace-write + never. Keep that explicit
+  // policy on resume. Promotion from a read-only dispatch uses the new preset.
+  const preserveNever = !!(r.session && effective() !== 'read-only' &&
+    ctx.get('approval')?.overrideOf(session) === 'never');
   if (fallback) {
     if (!supportsReadOnly(ctx)) throw Error('DSH cannot verify read-only access');
     if (sandbox.overrideOf(session) !== 'read-only') session.append('sandbox/mode', { mode: 'read-only' });
@@ -75,13 +85,19 @@ function applyAccess(ctx, session, r) {
   } else if (desired) {
     if (!(ranks.get(presets.resolve(desired).sandbox) <= limit)) throw Error('DSH sandbox mismatch');
     presets.set(session, desired);
+    if (preserveNever && ctx.get('approval').overrideOf(session) !== 'never')
+      session.append('approval/policy', {policy:'never'});
   }
   const check = () => {
     const actual = ranks.get(effective());
     if (!(actual <= limit)) throw Error('DSH sandbox mismatch');
     if (fallback && (sandbox.overrideOf(session) !== 'read-only' ||
         ctx.get('approval').overrideOf(session) !== 'never')) throw Error('DSH read-only policy mismatch');
-    if (desired && !fallback && presets.current(session) !== desired) throw Error('Permission preset mismatch');
+    if (preserveNever && ctx.get('approval')?.overrideOf(session) !== 'never')
+      throw Error('DSH approval policy changed');
+    if (desired && !fallback && presets.current(session) !== desired &&
+        !(preserveNever && effective() === presets.resolve(desired).sandbox))
+      throw Error('Permission preset mismatch');
     return actual === 0 ? 'read-only' : presets.current(session);
   };
   check();
@@ -309,7 +325,6 @@ async function assertSettled(id) {
 
 export function installGuard(ctx) {
   ctx.on('agent/pre-step', async ({ agent, step }, next) => {
-    if (orphanWatch(agent)) return {kind:'reject'};
     const decision = await next();
     if (step !== 1 || decision.kind === 'reject' || !decision.messages?.length) return decision;
     await assertSettled(agent.id);
@@ -364,7 +379,7 @@ export async function activate(ctx, r) {
   const desktop = ctx.get('sessionController');
   const origin = r.session ? undefined : await realpath(r.origin || r.cwd);
   if (r.session && !valid.test(r.session)) throw Error('Invalid native session');
-  if (desktop) {
+  if (desktop && !desktop.monitorSdk) {
     if (r.session) {
       const found = await desktop.agents.resolveAgent(r.session);
       if (found.error) throw found.error;
@@ -396,7 +411,7 @@ export async function activate(ctx, r) {
   }
   const agentPreset = (await presets.resolve(r.agent || undefined)).id;
   const handle = await agents.create({
-    sessionId: 'session-' + randomUUID(),
+    sessionId: r.reserved || 'session-' + randomUUID(),
     meta: { cwd: origin, agentPreset },
     agentOptions,
     setup: async (scope) => {
@@ -413,6 +428,27 @@ function usage(ctx, session, send) {
   if (p) send({ type: 'context', sessionId: session.id, ...p, seq: session.seq });
 }
 
+// nextStep also holds non-waking context such as working-directory
+// changes. Those can only drain when the next actual turn starts.
+const occupied = agent => agent.status !== 'idle' || agent.inbox?.nextTurn?.length;
+
+// Wait before changing the working directory, tools, permission or model. This
+// never retries a native submit, switches transport or cancels the active turn.
+export async function awaitResumeSlot(agent, signal, timeoutMs = 120000) {
+  const deadline = performance.now() + timeoutMs;
+  for (let backoff = 80; ; backoff = Math.min(500, backoff * 2)) {
+    signal.throwIfAborted();
+    if (busy.has(agent.session.id)) throw Error('Session busy: another Monitor request owns this session. No prompt submitted.');
+    if (releasing.has(agent)) throw Error('Session busy: SDK releasing this session. No prompt submitted.');
+    const left = deadline - performance.now();
+    if (left <= 0) throw Error(agent.status==='idle' && agent.inbox?.nextTurn?.length ?
+      'Session busy: timed out waiting for idle. Pending inbox messages preserved. No prompt submitted.' :
+      'Session busy: timed out waiting for idle. No prompt submitted.');
+    if (!occupied(agent)) return;
+    await delay(Math.min(left, backoff), undefined, {signal});
+  }
+}
+
 export async function runNative(ctx, r, send, signal) {
   if (!isAbsolute(r.cwd) || !r.request) throw Error('Invalid dispatch');
   const expected = await identity(r.cwd);
@@ -424,20 +460,49 @@ export async function runNative(ctx, r, send, signal) {
     if (busy.has(r.session)) throw Error('Session busy');
   }
   signal.throwIfAborted();
+  const control = controlFor(r);
   const agent = await activate(ctx, r);
+  if (control) control.sid = agent.session.id;
   const session = agent.session,
     id = session.id;
   if (!valid.test(id) || (r.session && r.session !== id) || session.header.origin === 'subagent')
     throw Error('DSH session identity mismatch');
-  if (busy.has(id) || agent.status !== 'idle' || agent.inbox?.nextTurn?.length) throw Error('Session busy');
+  // Imported sessions wait too. Keep monitorResume reserved for workspace and preset permissions.
+  if (r.session && r.action === 'run' && !r.goal && occupied(agent)) {
+    if (agent.status==='idle') {
+      signal.throwIfAborted();
+      await reconcileInbox(ctx,agent);
+    }
+    const queued = agent.status === 'idle' && !!agent.inbox?.nextTurn?.length;
+    const budget = Math.min(120000, (r.ticketExpires || Infinity) - Date.now() - 10000);
+    if (budget <= 0) throw Error('Expired route ticket. No prompt submitted.');
+    const wait = queued ? Math.min(1500,budget) : budget;
+    send({ type: 'status', status: 'waiting_for_idle', sessionId: id, request: r.request,
+      ...(r.attempt && r.dispatch ? {reason:queued?'inbox':'running',waitMs:wait} : {}) });
+    await awaitResumeSlot(agent, signal, wait);
+    await assertSettled(id);
+    const saved = await binding(id);
+    if (saved) await validate(saved, r.checkoutSwitch && saved.dir !== expected.dir ?
+      r.checkoutSwitch.source : r.cwd);
+    if (ctx.get('agents')?.get?.(id) !== agent || agent.session !== session)
+      throw Error('DSH session changed while waiting. Refresh before continuing.');
+  }
+  signal.throwIfAborted();
+  if (busy.has(id) || releasing.has(agent) || occupied(agent)) throw Error('Session busy');
   busy.add(id);
   const stops = [];
   const wd = ctx.get('workingDirectory');
   let undoCheckout, restoreReadOnly = false;
   let own = false,
     ended = false;
+  let tree;
+  function begin() {
+    tree = trackTree(ctx,agent);
+    if (control) Object.assign(control,{tree,submitted:true,state:'running'});
+    own = true;
+  }
   const cancel = () => {
-    if (own && !ended) agent.cancel({ kind: 'user' }, { keepInbox: true });
+    if (own && !control?.result) tree?.cancel();
   };
   signal.addEventListener('abort', cancel, { once: true });
   try {
@@ -459,8 +524,12 @@ export async function runNative(ctx, r, send, signal) {
       await reconcileBinding(agent, wd, r);
     };
     const presets = ctx.get('agentPresets');
-    const agentName = presets.presetForSession(session) ?? presets.defaultId;
-    if (r.agent && r.agent !== agentName) throw Error('DSH preset mismatch');
+    const previousPreset = presets.presetForSession(session) ?? presets.defaultId;
+    const agentName = r.agent || previousPreset;
+    if (agentName !== previousPreset && !(r.monitorResume && r.automationToken && r.action === 'run'
+        && ['standard','ptc'].includes(agentName) && ['standard','ptc'].includes(previousPreset)
+        && agent.status === 'idle' && !agent.inbox?.nextTurn?.length && presets.recompose))
+      throw Error('DSH preset mismatch');
     if (
       r.action !== 'compact' &&
       session.snapshotEvents(0).some((e) => e.type === 'user/message' && e.data.source?.rpcId === r.request)
@@ -528,53 +597,24 @@ export async function runNative(ctx, r, send, signal) {
     await ctx.get('sessions').flush(session);
     const permission = checkAccess();
     if (changeCheckout && permission === 'read-only') throw Error('Read-only DSH cannot switch checkout');
-    if (r.action === 'monitor_watch') {
-      if (current !== expected.dir || r.session || r.goal) throw Error('Invalid dedicated watch');
-      return await watchNative(ctx,agent,r,send,signal,checkAccess);
-    }
+    if (r.action && r.action !== 'run') throw Error('Invalid DSH action');
     await prepareDirectory();
     stops.push(watchChanges(ctx, agent, send));
-    if (r.private && r.attempt) stops.push(watchSteer(ctx, r.private, r.attempt, agent, r.request));
-    const ask = async (req, questions, approval = false) => {
-      const stop = AbortSignal.any([
-        signal,
-        ...(req.signal ? [req.signal] : []),
-        AbortSignal.timeout(300000),
-      ]);
-      return bridgeQuestion(r.private, r.attempt, { agent, questions, signal: stop }, approval);
-    };
-    stops.push(
-      ctx.on(
-        'approval/request',
-        async (req, next) => {
-          if (req.agent !== agent || !own || ended) return next();
-          if (!r.attempt || permission === 'read-only') return 'rejected';
-          const label = '允许本次操作';
-          const answer = await ask(
-            req,
-            [
-              {
-                id: 'decision',
-                header: 'DSH 原生审批',
-                question: [req.toolName, req.reason, req.callId, expected.dir].filter(Boolean).join('\n'),
-                options: [label, '拒绝本次操作', '取消本次操作'].map((label) => ({ label })),
-                multiSelect: false,
-              },
-            ],
-            true,
-          ).catch(() => null);
-          const choice = answer?.answers?.[0]?.selected?.[0];
-          return choice === label ? 'allowed-once' : choice?.startsWith('拒绝') ? 'rejected' : 'cancelled';
-        },
-        { prepend: true },
-      ),
-    );
+    if (r.private && r.attempt) stops.push(watchSteer(ctx, r.private, r.attempt, agent, r.request,
+      ()=>own && !ended && !signal.aborted));
+    if (r.private && r.attempt) stops.push(listenApprovals(ctx, agent, {
+      dir:r.private, attempt:r.attempt, signal, cwd:expected.dir, readonly:permission === 'read-only',
+      current:() => own && !ended,
+    }));
     stops.push(
       ctx.on(
         'user-questions/request',
         (req, next) =>
           req.agent === agent && own && !ended && r.attempt && !req.questions.some((q) => q.intent)
-            ? ask(req, req.questions)
+            ? bridgeQuestion(r.private, r.attempt, {
+                agent, questions:req.questions, signal:req.signal ? AbortSignal.any([signal,req.signal]) : signal,
+                manualTimeoutMs:300000,
+              })
             : next(),
         { prepend: true },
       ),
@@ -582,29 +622,32 @@ export async function runNative(ctx, r, send, signal) {
     await validate(expected, wd.get(session));
     if (checkAccess() !== permission) throw Error('DSH permission changed before dispatch');
     signal.throwIfAborted();
-    if (agent.status !== 'idle' || agent.inbox?.nextTurn?.length) throw Error('Session busy');
+    if (occupied(agent)) throw Error('Session busy');
     send({
       type: 'session',
       sessionId: id,
       cwd: expected.dir,
       agent: agentName,
       permission,
+      approvalPolicy: approvalPolicy(ctx,agent),
       origin: header,
       request: r.request,
       seq: session.seq,
     });
     if (r.goal) {
-      own = true;
+      begin();
       await driveGoal(ctx, agent, r.goal, r.prompt.replace(/^\/goal\s+/, ''), (type, data) =>
         send({ type, ...data, seq: session.seq }),
       );
       usage(ctx, session, send);
       return;
     }
+    const inspections = new Set();
     let reply = '',
       reason,
       endSeq,
       accepted = false,
+      spawned = false,
       switchRejected = false,
       failure;
     stops.push(
@@ -628,6 +671,7 @@ export async function runNative(ctx, r, send, signal) {
           }
         }
         if (!accepted || ended) return;
+        if (type === 'subagent/catalog') spawned = true;
         if (type === 'assistant/message') {
           const value = text(data.message);
           if (value) {
@@ -643,14 +687,20 @@ export async function runNative(ctx, r, send, signal) {
             } catch {
               input = {};
             }
-          send({ type: 'tool_call', callId: data.callId, tool: data.name, input });
+          if (data.name==='read_session'||(data.name==='run_code' && /read_session/.test(input?.code||''))) {
+            inspections.add(data.callId);
+            input={redacted:true};
+          }
+          if (data.name==='notify_commander'||data.name==='notify_dispatch'||(data.name==='run_code' && /notify_(commander|dispatch)/.test(input?.code||'')))
+            input = {redacted:true};
+          send({ type: 'tool_call', callId: data.callId, tool: data.name, input:data.name==='notify_commander'?{}:input });
         }
         if (type === 'tool/result')
           send({
             type: 'tool_result',
             callId: data.message.toolCallId,
             status: data.message.isError ? 'error' : 'completed',
-            result: text(data.message).slice(0, 32768),
+            result: inspections.delete(data.message.toolCallId) ? '[session query]' : text(data.message).slice(0, 32768),
           });
         if (type === 'turn/end') {
           endSeq = seq + 1;
@@ -660,24 +710,41 @@ export async function runNative(ctx, r, send, signal) {
         if (['request/context', 'assistant/message', 'turn/end'].includes(type)) usage(ctx, session, send);
       }),
     );
-    const releaseAutomation=attachAutomation(ctx,agent,r,expected,agentName);
-    if(releaseAutomation)stops.push(releaseAutomation);
-    if (r.notifyTurn) {
-      let mixed = false;
-      stops.push(ctx.on('session/event', (s,event) => {
-        if (s === session && event.type === 'user/message' &&
-            foreignTurnInput(event.data.source, r.request)) mixed = true;
-      }));
-      stops.push(enableTurn(agent, send, () => own && accepted && !ended && !mixed && !signal.aborted));
+    // The native picker locks after turn one. Use DSH's agent composition
+    // service and durable selection event, restricted to an explicit change
+    // between the two built-in compositions on this idle, bound writer.
+    if (agentName !== previousPreset) {
+      const compose = async name => {
+        const mounted = await presets.recompose(agent.ctx, name);
+        if (mounted.id !== name) throw Error('DSH preset mismatch');
+        session.append('agent-preset/selected', {agentPreset:name});
+        await ctx.get('sessions').flush(session);
+      };
+      stops.push(async () => { if (!own) await compose(previousPreset); });
+      await compose(agentName);
+      checkAccess();
     }
+    const releaseAutomation=await attachAutomation(ctx,agent,r,expected,agentName);
+    if(releaseAutomation)stops.push(releaseAutomation);
+    signal.throwIfAborted();
+    if (occupied(agent)) throw Error('Session busy');
     const content = [{ type: 'text', text: r.prompt }];
-    own = true;
-    const controller = ctx.get('sessionController');
+    begin();
+    const controller = ctx.get('sessionController')?.monitorSdk ? null : ctx.get('sessionController');
     if (controller)
       await controller.prompt({ sessionId: id, requestId: r.request, content, mode: 'queue' }, signal);
     else
       agent.followup({ id: randomUUID(), role: 'user', content, source: { kind: 'user', rpcId: r.request } });
     await agent.whenIdle();
+    // A parent's first idle boundary can precede the child's queued input.
+    // Keep this attempt's private projection and prompt receipts alive until
+    // the host confirms all progressing work, without waking parked children.
+    if ((spawned || tree.pending()) && !signal.aborted && !r.noSubagents) {
+      const subagents = ctx.get('subagents');
+      while (!signal.aborted && await subagents?.waitForTreeWork?.(agent)) await agent.whenIdle();
+    }
+    if (signal.aborted && tree.stopping) signal.throwIfAborted();
+    if (control && accepted && reason?.kind==='completed' && !tree.pending()) control.result='completed';
     const rejected =
       !accepted &&
       switchRejected &&
@@ -708,7 +775,16 @@ export async function runNative(ctx, r, send, signal) {
     throw error;
   } finally {
     signal.removeEventListener('abort', cancel);
-    for (const stop of stops) stop();
-    busy.delete(id);
+    try {
+      if (tree?.stopping) {
+        const confirmed = await tree.settle();
+        await ctx.get('sessions').flush(session);
+        if (control) control.result = confirmed ? 'aborted' : 'unknown';
+      }
+    } finally {
+      tree?.close();
+      try { for (const stop of stops) await stop(); }
+      finally { busy.delete(id); }
+    }
   }
 }

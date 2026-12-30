@@ -14,7 +14,7 @@ def run(widths):
         """if(name==='get_codex_state'){ready=true;return reply({...state,language:saved});}
         if(name==='delete_monitor_chat'){
           requests.push(args);
-          return reply({confirmation:'test',native:true,executor:'dsh',count:2,owners:['CHAT-A','CHAT-B']});
+          return reply({confirmation:'test',native:true,executor:'dsh',count:2,owners:['CHAT-A','CHAT-B'],independent_worktrees:1});
         }
         if(name==='get_monitor_text'){
           if(args.dispatch_id!=='jobB'||args.field!=='question:q')throw Error('wrong question');
@@ -55,6 +55,7 @@ async function start(){
     const request=requests.at(-1);
     check(request.dispatch_id==='jobB' && request.session_id==='session-same' && !request.confirmation,'wrong target '+key);
     const box=q('#delete-dialog');
+    check(box.textContent.includes(language==='en'?'Unchanged parallel worktrees':'并行工作树'),'worktree warning '+key);
     check(box.scrollWidth<=box.clientWidth+1,'dialog overflow '+key);
     q('[data-delete-cancel]').click();
     if(size===360||size===1000){

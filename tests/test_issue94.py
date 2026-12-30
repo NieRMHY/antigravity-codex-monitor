@@ -1,7 +1,9 @@
 """DSH receipt selection, scoped to disposable chats and SQLite databases."""
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
+import json
 import os
+from pathlib import Path
 import subprocess
 import sys
 import unittest
@@ -9,6 +11,7 @@ from unittest.mock import patch
 
 import test_issue91 as legacy
 from test_issue91 import routing, alerts, watch, events, followup_hook
+import dsh_automation as automation
 
 
 class Receipts(unittest.TestCase):
@@ -20,7 +23,7 @@ class Receipts(unittest.TestCase):
         self.addCleanup(stack.close)
         self.confirm = stack.enter_context(patch.object(watch, 'confirm'))
         self.available = stack.enter_context(patch.object(events, 'available', return_value=True))
-        followup_hook.save(routing.database().parent / '.monitor-listener.json', dict(dsh_alerts=1))
+        followup_hook.save(routing.database().parent / '.monitor-listener.json', dict(dsh_alerts=2))
 
     def prefs(self, owner=None):
         with routing.connection() as db:
@@ -50,7 +53,7 @@ class Receipts(unittest.TestCase):
         self.assertEqual(self.prefs()['policy'], 'normal')
         with self.assertRaisesRegex(ValueError, 'Refresh'):
             routing.save_global_defaults(dsh_receipt='normal', receipt_revision=0)
-        self.assertTrue(self.select(policy='inherit')['desktop'])
+        self.assertNotIn('desktop',self.select(policy='inherit'))
         self.assertEqual(self.start(), 'silent')
         self.assertEqual(self.select(policy='normal')['policy'], 'normal')
         with self.assertRaisesRegex(ValueError, 'Refresh'):
@@ -71,14 +74,113 @@ class Receipts(unittest.TestCase):
     def test_turn_only_inherits_and_explicit_wins(self):
         self.select(policy='silent')
         with patch('dsh_native.descriptor', return_value=None), patch('dsh_native.available', return_value=True):
-            self.assertEqual(self.start(spec=alerts.options(notify_mode='turn')), 'silent')
+            self.assertEqual(self.start(spec=dict(alerts.options(notify_mode='session'),_grant=('turn','0.0.0'))), 'silent')
         self.add_job('second')
         self.select(next_policy='silent')
         self.assertEqual(self.start('second', alerts.options('normal')), 'normal')
         self.assertIsNone(self.prefs()['next_policy'])
         with routing.connection() as db:
             alerts.replay(db, 'second', alerts.options('normal'))
-            self.assertEqual(alerts.policy(db, 'first')['notify'], 'turn')
+            self.assertEqual(alerts.policy(db, 'first')['notify'], 'session')
+
+    def test_goal_receipt_selection_preserves_notification_policy(self):
+        with automation.ledger(True) as db:
+            automation.change(db, self.owner, '', 'chat', 'allow', '0.0.0')
+        self.select(policy='silent')
+        for did, spec, enabled in [
+            ('saved', None, True),
+            ('normal', alerts.options('normal'), True),
+            ('silent', alerts.options('silent'), True),
+            ('off', alerts.options(notify_mode='off'), False),
+            ('both', alerts.options('normal', 'off'), False),
+            ('denied', alerts.options('silent'), False),
+        ]:
+            with self.subTest(dispatch=did):
+                if did == 'denied':
+                    with automation.ledger(True) as db:
+                        stamp = automation.policy(db, self.owner)['stamp']
+                        automation.change(db, self.owner, '', 'chat', 'deny', stamp)
+                self.add_job(did)
+                self.start(did, spec)
+                ticket = automation.goal_route(dict(id=did, conversation=self.owner, attempt_id='try'), {})
+                self.assertEqual(bool(ticket and ticket['enabled']), enabled)
+                if enabled:
+                    with automation.ledger() as db:
+                        row = db.execute("SELECT mode,grant_scope FROM tickets WHERE token=?", (ticket['token'],)).fetchone()
+                        self.assertEqual(tuple(row), ('inherit', 'inherit'))
+
+    def test_scope_prompt_uses_actual_goal_mode_without_opening_dialog(self):
+        routing.save_global_defaults(conversation=self.owner, chat_dsh=dict(mode='goal',rounds=10))
+        for args,goal in [
+            (dict(prompt='check'),True),
+            (dict(prompt='check',dsh_mode='normal'),False),
+            (dict(prompt='/goal check',dsh_mode='normal'),False),
+            (dict(prompt='/goal check'),True),
+            (dict(parent_dispatch_id='first',reply='continue'),False),
+            (dict(parent_dispatch_id='first',reply='/goal resume'),True),
+        ]:
+            with self.subTest(args=args), patch.object(automation.subprocess,'run',
+                    return_value=subprocess.CompletedProcess([],0,b'turn')) as dialog:
+                self.assertEqual(automation.request_scope(self.owner,args),('turn','0.0.0'))
+                script=dialog.call_args.args[0][-1]
+                self.assertEqual('仅本次 Goal 执行 / This Goal run' in script,goal)
+                self.assertEqual('仅本次 / This turn' in script,not goal)
+                self.assertEqual('全部自动轮次' in dialog.call_args.kwargs['input'].decode(),goal)
+
+    def test_goal_rounds_survive_added_allow_but_not_revocation(self):
+        for once in (False,True):
+            did = 'once' if once else 'standing'
+            self.add_job(did)
+            if once:
+                with automation.ledger(True) as db:
+                    db.execute("DELETE FROM settings")
+                spec=dict(alerts.options(notify_mode='session'),_grant=('turn','0.0.0'))
+            else:
+                with automation.ledger(True) as db:
+                    automation.change(db,self.owner,'','chat','allow','0.0.0')
+                spec=None
+            with patch('dsh_native.descriptor', return_value=None), patch('dsh_native.available', return_value=True):
+                self.start(did,spec)
+            ticket=automation.goal_route(dict(id=did,conversation=self.owner,attempt_id=did),{})
+            subprocess.run(['node','--input-type=module','-e',"""
+import {driveGoal} from './plugin/scripts/dsh-goal.mjs';
+import {DatabaseSync} from 'node:sqlite';
+import assert from 'node:assert/strict';
+const ownerTicket=JSON.parse(process.argv[1]), db=new DatabaseSync(ownerTicket.file);
+const session={id:'session-'+ownerTicket.attempt,header:{},seq:0};
+const view={id:'goal',phase:'active'}, hooks={}, services={sessions:{flush() {}}};
+const ctx={get:k=>services[k],on(k,f){hooks[k]=f;return ()=>{};}};
+const agent={ctx,session,whenIdle() {}};
+let tool, steps;
+services.tools={register(def){tool=def;return ()=>{};},get(){return tool;}};
+const event=(type,data)=>hooks['session/event'](session,{type,data});
+async function round(n) {
+  event('user/message',{id:'m'+n,source:{kind:'goal',goalId:view.id,round:n}});
+  const result=await tool.execute({message:'round '+n},{agent,callId:'call'+n});
+  event('turn/end',{reason:{kind:'completed'}});
+  return result;
+}
+async function exercise() {
+  try {
+    assert.equal(await round(1),'queued');
+    db.prepare("INSERT INTO settings VALUES(?,'allow',1)").run('session/'+session.id);
+    assert.equal(await round(2),'queued');
+    db.exec("INSERT INTO settings VALUES('global','allow',1)");
+    assert.equal(await round(3),'queued');
+    db.exec("UPDATE settings SET choice='deny',rev=rev+1 WHERE scope='global'");
+    assert.match(await round(4),/permission_revoked/);
+    db.exec("UPDATE settings SET choice='allow',rev=rev+1 WHERE scope='global'");
+    assert.match(await round(5),/permission_revoked/);
+  } finally {
+    view.phase='complete';
+    event('goal/change',{goal:view});
+  }
+}
+services.goals={get:()=>view,create(){event('goal/change',{goal:view});steps=exercise();}};
+const driver=driveGoal(ctx,agent,{ownerTicket,rounds:5,dir:process.argv[2]},'check',()=>{});
+await Promise.all([driver,steps]);
+db.close();
+""",json.dumps(ticket),str(self.root)],cwd=Path(automation.__file__).parent.parent,check=True,timeout=12)
 
     def test_retry_parent_and_codex_leave_next_intact(self):
         self.assertEqual(self.start(), 'normal')

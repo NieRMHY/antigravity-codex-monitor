@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import NamedTuple
 
 import dispatch_log
+import dispatch_workspace
 import codex_context
 import dsh_control
 from executables import codex_command
@@ -235,6 +236,8 @@ def delete_dsh(sid, expected=None):
                     shutil.rmtree(directory)
                 if dsh_directory(sid):
                     raise ValueError(localize("无法确认原生会话已删除，请刷新后重试。"))
+                import dsh_context
+                dsh_context.forget_session(sid)
                 for path in [cache, *metadata]:
                     path.unlink(missing_ok=True)
                 os.replace(notice, pending / ("removed-" + sid + ".json"))
@@ -295,24 +298,29 @@ def deletion(dispatch_id, session_id, conversation_id="", all_history=False, con
     # A process lock serializes confirmations without blocking unrelated dispatches.
     if not confirmation:
         with routing.connection(True) as db, dispatch_log.locked(path.with_suffix(".json.os-lock")):
-            _, group, executor, native, _, revision, _ = deletion_plan(db, path, dispatch_id, session_id, scope)
+            _, group, executor, native, _, revision, _, trees = deletion_plan(db, path, dispatch_id, session_id, scope)
         owners = sorted({r.owner for r in group.values() if r.owner})
         shared = len(owners) > 1 or bool(scope and any(r.owner != scope for r in group.values()))
         return {"confirmation": revision, "count": len(group), "executor": executor, "native": bool(native),
-                "blocked_shared": bool(scope and shared), "owners": owners if not scope and shared else []}
-    with dispatch_log.locked(path.with_suffix(".deletion.lock")):
+                "blocked_shared": bool(scope and shared), "owners": owners if not scope and shared else [],
+                "independent_worktrees": len(trees)}
+    with dispatch_log.locked(path.with_suffix(".deletion.lock")), ExitStack() as held:
         with routing.connection(True) as db, dispatch_log.locked(path.with_suffix(".json.os-lock")):
-            launches, group, executor, native, family, revision, snapshot = deletion_plan(db, path, dispatch_id, session_id, scope)
+            launches, group, executor, native, family, revision, snapshot, trees = deletion_plan(db, path, dispatch_id, session_id, scope)
             if scope and any(r.owner != scope for r in group.values()):
                 raise ValueError(localize("该会话还关联其他对话。请在全部历史中核对删除范围。"))
             if confirmation != revision:
                 raise ValueError(localize("这段对话已有变化，请重新打开删除菜单确认"))
+            copies = list(recovery_copies(db, group))
             for sid in family:
                 db.execute("INSERT OR IGNORE INTO deleting_sessions VALUES (?,?,?)", (executor, sid, revision))
                 owner = db.execute("SELECT revision FROM deleting_sessions WHERE executor=? AND native=?", (executor, sid)).fetchone()[0]
                 if owner != revision:
                     raise ValueError(localize("这段原生会话的删除正在进行，请刷新后重试"))
         try:
+            # Hash large files outside the DB lock. Fail before native deletion
+            # if a recovery copy is locked, replaced or no longer matches.
+            removals = prepare_removals(held, copies)
             if native:
                 if executor == "codex":
                     delete_codex(native)
@@ -320,15 +328,16 @@ def deletion(dispatch_id, session_id, conversation_id="", all_history=False, con
                     delete_dsh(native)
                 else:
                     delete_dsh(native, snapshot)
+            with routing.connection(True) as db:
+                finish_deletion(db, group, launches, removals=removals)
+                db.execute("DELETE FROM deleting_sessions WHERE revision=?", (revision,))
         except Exception:
             with routing.connection(True) as db:
                 db.execute("DELETE FROM deleting_sessions WHERE revision=?", (revision,))
             raise
-        with routing.connection(True) as db:
-            finish_deletion(db, group, launches)
-            db.execute("DELETE FROM deleting_sessions WHERE revision=?", (revision,))
         recover_launcher_cleanup(path)
-    return {"deleted": True, "dispatch_ids": list(group)}
+    removed = dispatch_workspace.retire_independent(trees, family if executor=='dsh' else set()) if trees else 0
+    return {"deleted": True, "dispatch_ids": list(group), "removed_worktrees": removed}
 
 
 def deletion_plan(db, path, dispatch_id, session_id, scope):
@@ -384,17 +393,52 @@ def deletion_plan(db, path, dispatch_id, session_id, scope):
     if executor not in routing.EXECUTORS:
         raise ValueError(localize("无法确定这段对话使用的执行器"))
     snapshot = dsh_revision(native) if executor == "dsh" and native else None
-    proof = [scope, dispatch_id, session_id, sorted(family), sorted(group.items()), snapshot]
+    trees = dispatch_workspace.retired_candidates(db,group)
+    proof = [scope, dispatch_id, session_id, sorted(family), sorted(group.items()), snapshot, trees]
     revision = hashlib.sha256(json.dumps(proof, ensure_ascii=True).encode()).hexdigest()
-    return launches, group, executor, native, family, revision, snapshot
+    return launches, group, executor, native, family, revision, snapshot, trees
 
 
-def finish_deletion(db, group, launches):
+def recovery_copies(db, group):
+    """Only the confirmed dispatches' private copies, never the original files."""
+    if not db.execute("SELECT 1 FROM sqlite_master WHERE name='dsh_decisions'").fetchone():
+        return
+    for dispatch, entry in group.items():
+        if entry.executor != 'dsh':
+            continue
+        rows = db.execute("""SELECT action FROM dsh_decisions WHERE dispatch=? AND owner=?
+                          AND action<>'' AND consumed=1""", (dispatch, entry.owner))
+        for row in rows:
+            action = json.loads(row[0])
+            if action.get('operation') == 'delete' and action.get('recovery'):
+                yield action
+
+
+def prepare_removals(held, copies):
+    import report_writer
+    return [report_writer.prepare_backup_removal(held, action) for action in copies]
+
+
+def finish_deletion(db, group, launches, *, removals=None):
+    with ExitStack() as held:
+        if removals is None:
+            removals = prepare_removals(held, recovery_copies(db, group))
+        remove_dispatch_history(db, group, launches)
+        for remove in removals:
+            if remove is not None:
+                remove()
+
+
+def remove_dispatch_history(db, group, launches):
     followup_hook.remove_receipts(db, group)
     retired = [(launcher_key(r),) for r in launches if isinstance(r, dict) and r.get("dispatch_id") in group]
     if retired:
         db.execute("CREATE TABLE IF NOT EXISTS deleted_launchers(record TEXT PRIMARY KEY)")
         db.executemany("INSERT OR IGNORE INTO deleted_launchers VALUES(?)", retired)
+    if db.execute("SELECT 1 FROM sqlite_master WHERE name='dsh_grants'").fetchone():
+        db.executemany("""UPDATE dsh_grants SET status='revoked',revision=revision+1
+                          WHERE owner=? AND scope='session' AND sid=? AND status!='revoked'""",
+                       [(entry.owner,entry.native) for entry in group.values() if entry.executor=='dsh'])
     ids = [(did,) for did in group]
     db.execute("CREATE TABLE IF NOT EXISTS retained_route_owners(conversation TEXT PRIMARY KEY)")
     db.executemany("""INSERT OR IGNORE INTO retained_route_owners

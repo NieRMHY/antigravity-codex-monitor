@@ -1,17 +1,24 @@
 import { tr } from './language';
 import type { SessionTarget } from './task-tools';
 export type StopTarget = { dispatch_id: string; run_token: string; conversation_id: string; all_history: boolean };
-type Target = { watchTarget?:string; row: string; title: string; session_id: string; dispatch_id: string; conversation_id: string; all_history: boolean; stop?: StopTarget; native?: SessionTarget };
-export type DeleteReply = { owners?: string[]; blocked_shared?: boolean; confirmation?: string; count?: number; native?: boolean; executor?: string; deleted?: boolean; dispatch_ids?: string[]; error?: string };
+type Target = { info?:string; watchTarget?:string; row: string; title: string; session_id: string; dispatch_id: string; conversation_id: string; all_history: boolean; stop?: StopTarget; scheduled?:boolean; stopPending?:boolean; native?: SessionTarget };
+export type DeleteReply = { owners?: string[]; blocked_shared?: boolean; confirmation?: string; count?: number; native?: boolean; executor?: string; deleted?: boolean; dispatch_ids?: string[]; independent_worktrees?: number; error?: string };
 
 export function wireConversationMenu(find: (sid: string) => Target | undefined,
     request: (target: Target, confirmation: string) => Promise<DeleteReply>,
-    deleted: (target: Target, ids: string[]) => void, requestStop: (run: StopTarget) => Promise<void>,
+    deleted: (target: Target, ids: string[]) => void, requestStop: (run: StopTarget, scheduled?: boolean) => Promise<void>,
     copySession?: (sid: string) => Promise<void>, exportSession?: (target: SessionTarget) => void, inspect?:(id:string,button:HTMLElement)=>void) {
   const menu = document.getElementById('conversation-menu');
   const dialog = document.getElementById('delete-dialog') as HTMLDialogElement | null;
   if (!menu || !dialog) return;
   const watch = menu.querySelector<HTMLButtonElement>('#menu-watch-task');
+  const info = menu.querySelector<HTMLButtonElement>('#menu-task-info');
+  const details = menu.querySelector<HTMLElement>('#task-info');
+  if (info && details) info.onclick = () => {
+    details.hidden = !details.hidden;
+    info.setAttribute('aria-expanded', String(!details.hidden));
+    placeMenu();
+  };
   const copy = menu.querySelector<HTMLButtonElement>('[data-copy-session]')!;
   const save = menu.querySelector<HTMLButtonElement>('[data-export-session]')!;
   const separator = menu.querySelector<HTMLElement>('[role="separator"]')!;
@@ -20,6 +27,7 @@ export function wireConversationMenu(find: (sid: string) => Target | undefined,
   const stop = menu.querySelector<HTMLButtonElement>('[data-menu-stop]')!;
   const stopLabel = stop.querySelector<HTMLElement>('[data-stop-label]')!;
   const stopError = menu.querySelector<HTMLElement>('[data-stop-error]')!;
+  const scheduleHint = menu.querySelector<HTMLElement>('#schedule-stop-hint')!;
   const stopping = new Set<string>();
   const cancel = dialog.querySelector<HTMLButtonElement>('[data-delete-cancel]')!;
   const confirm = dialog.querySelector<HTMLButtonElement>('[data-delete-confirm]')!;
@@ -40,6 +48,8 @@ export function wireConversationMenu(find: (sid: string) => Target | undefined,
   }
   function hideMenu(restore = false) {
     confirmingStop = false;
+    if (details) details.hidden = true;
+    info?.setAttribute('aria-expanded','false');
     stopLabel.textContent = tr("中止本单");
     menu!.hidden = true;
     const button = currentButton();
@@ -60,6 +70,11 @@ export function wireConversationMenu(find: (sid: string) => Target | undefined,
     if (menu!.hidden || !target) return;
     const run = target.stop;
     const row = find(target.row);
+    if (info && details) {
+      info.hidden = !row?.info;
+      info.textContent = tr("任务详情");
+      if (details.textContent !== row?.info) details.textContent = row?.info || '';
+    }
     const current = row?.stop;
     const sameSession = !!target.native && target.native.native_session_id === row?.native?.native_session_id
       && target.native.conversation_id === row.native.conversation_id;
@@ -75,9 +90,18 @@ export function wireConversationMenu(find: (sid: string) => Target | undefined,
     separator.hidden = copy.hidden && save.hidden && (!watch || watch.hidden);
     // Keep the run the user opened, even if a new turn starts in the same row.
     const live = !!run && !!current && run.run_token === current.run_token && run.dispatch_id === current.dispatch_id
-      && run.conversation_id === current.conversation_id && run.all_history === current.all_history;
-    stop.disabled = !run || !live || stopping.has(run.run_token);
+      && run.conversation_id === current.conversation_id && run.all_history === current.all_history
+      && !!target.scheduled === !!row?.scheduled;
+    stop.disabled = !run || !live || stopping.has(run.run_token) || !!row?.stopPending;
     stop.title = live ? '' : tr("当前没有可终止的运行任务");
+    scheduleHint.hidden = !target.scheduled;
+    if (target.scheduled) {
+      stopLabel.textContent = confirmingStop ? tr("确认中止当前轮次") : tr("中止当前轮次");
+      scheduleHint.textContent = !live ? tr("轮次已变化，请刷新后重试。") : tr("后续计划仍会执行。");
+      stop.setAttribute('aria-describedby',scheduleHint.id);
+    } else {
+      stop.removeAttribute('aria-describedby');
+    }
     placeMenu();
   }
   document.addEventListener('click', event => {
@@ -136,7 +160,7 @@ export function wireConversationMenu(find: (sid: string) => Target | undefined,
     const run = chosen.stop;
     if (!confirmingStop) {
       confirmingStop = true;
-      stopLabel.textContent = tr("确认中止本单");
+      stopLabel.textContent = chosen.scheduled ? tr("确认中止当前轮次") : tr("确认中止本单");
       placeMenu();
       return;
     }
@@ -144,7 +168,7 @@ export function wireConversationMenu(find: (sid: string) => Target | undefined,
     stop.disabled = true;
     stopError.hidden = true;
     try {
-      await requestStop(run);
+      await requestStop(run, chosen.scheduled);
       if (target === chosen && !menu!.hidden) hideMenu(true);
     } catch (e) {
       if (target === chosen && !menu!.hidden) {
@@ -175,7 +199,9 @@ export function wireConversationMenu(find: (sid: string) => Target | undefined,
       revision = plan.confirmation;
       const records = (plan.count ?? 1) > 1 ? plan.count + tr(" 条派发记录") : tr("对应的派发记录");
       description.textContent = tr("将删除") + (plan.native ? tr("本机聊天文件及") : '') + records + tr('。')
-        + (plan.native && plan.executor === 'codex' ? tr("如有派生的子对话，也会一并删除。") : '');
+        + (plan.native && plan.executor === 'codex' ? tr("如有派生的子对话，也会一并删除。") : '')
+        + (plan.executor === 'dsh' ? tr("关联的 Goal 进度记录和代删文件的恢复副本也会永久删除。") : '');
+      if (plan.independent_worktrees) description.textContent += tr("没有其他任务或计划使用且内容未改动的并行工作树也会一并清理。");
       if (plan.owners?.length) description.textContent += tr("涉及以下对话：{0}", plan.owners.join(", "));
       confirm.disabled = false;
     } catch (e) {

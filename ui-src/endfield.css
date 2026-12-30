@@ -648,8 +648,16 @@
 .shell #more-wrap {
   display: block !important;
 }
-.shell #more-menu button:not([hidden]) {
-  display: flex !important;
+@media (min-width: 781px) {
+  .shell #more-menu .more-maintenance:has(button:not([hidden])),
+  .shell #more-menu .more-quick {
+    display: block !important;
+  }
+  .shell #more-menu #menu-check-update:not([hidden]),
+  .shell #more-menu [data-target="language-btn"]:not([hidden]),
+  .shell #more-menu #menu-theme:not([hidden]) {
+    display: flex !important;
+  }
 }
 
 /* Manual 1-click collapsible sidebar (full-width diff/log stage + single-row header on wide panes) */
@@ -662,6 +670,55 @@ html.ef-side-collapsed .shell > .sidebar {
 @media (max-width: 780px) {
   .shell .chat-header #ef-side-toggle {
     display: none !important;
+  }
+  .shell .chat-header #model-settings-btn {
+    flex: 1 1 auto;
+    min-width: 0;
+    max-width: min(100%, 340px);
+  }
+}
+@media (max-width: 480px) {
+  .shell .chat-header::after {
+    display: none !important;
+  }
+  .shell .chat-header {
+    padding: 5px 8px !important;
+    column-gap: 4px !important;
+    row-gap: 4px !important;
+  }
+  .shell .chat-header .header-controls {
+    gap: 2px !important;
+  }
+  .shell .chat-header .route-settings {
+    flex-wrap: nowrap !important;
+    gap: 4px !important;
+  }
+  .shell .chat-header #model-settings-btn {
+    flex: 1 1 auto;
+    min-width: 0;
+    padding: 2px 6px !important;
+    font-size: 11px;
+  }
+  .shell .chat-header #workspace-btn {
+    flex: 0 0 auto;
+    padding: 2px 6px !important;
+    font-size: 11px;
+  }
+}
+@media (max-width: 360px) {
+  .shell .chat-header {
+    padding: 4px 6px !important;
+    column-gap: 3px !important;
+  }
+  .shell .chat-header #route-options button {
+    padding: 3px 5px !important;
+    font-size: 11.5px;
+  }
+  .shell .chat-header #route-fast .fast-word {
+    display: none !important;
+  }
+  .shell .chat-header #route-fast .fast-switch {
+    gap: 0 !important;
   }
 }
 @media (min-width: 980px) {
@@ -1713,6 +1770,23 @@ html[data-theme="light"] {
 [data-theme="light"] .ef-stage-field {
   background: rgba(255, 250, 0, 0.76) !important;
 }
+@media (max-width: 900px) {
+  [data-theme="dark"] .ef-stage-field,
+  [data-theme="light"] .ef-stage-field {
+    right: 0;
+    width: 72px;
+  }
+}
+@media (max-width: 780px) {
+  [data-theme="dark"] .ef-stage-field,
+  [data-theme="light"] .ef-stage-field {
+    right: 0;
+    width: 3px;
+    border: 0;
+    box-shadow: none;
+    background: var(--ef-signal) !important;
+  }
+}
 [data-theme="dark"] .ef-field-cover {
   background: rgba(11, 14, 20, 0.86) !important;
 }
@@ -1812,4 +1886,318 @@ html[data-theme="light"] {
 [data-theme="dark"] ::-webkit-scrollbar-track,
 [data-theme="light"] ::-webkit-scrollbar-track {
   background: transparent;
+}
+
+/* ============================================================================
+ * Endfield UI v2.8.15 Adaptation Layer
+ * Unifies panel-views (dialog.pv), tool-loading (#tools-dialog), subagent dock
+ * (#branch-dock), DSH approvals (#iw-approvals), goal history/tools, history
+ * pagination, and field pickers under Endfield Dark Carbon & Porcelain Light.
+ * ============================================================================ */
+
+/* 1. Shared panel-views dialogs (dialog.pv) & tool-loading dialog (#tools-dialog) */
+dialog.pv:is(#session-access, #workspace-dialog, #defaults-dialog, #model-settings, #dispatch-tools, .goal-history, .native-resume),
+#tools-dialog {
+  border-radius: 0 !important;
+  border: 1px solid var(--border) !important;
+  border-top: 2px solid transparent !important;
+  background-color: var(--surface) !important;
+  background-image: var(--ef-registration), linear-gradient(var(--surface), var(--surface)) !important;
+  background-size: 100% 2px, 100% 100% !important;
+  background-repeat: no-repeat !important;
+  background-origin: border-box !important;
+  background-clip: border-box, padding-box !important;
+  box-shadow: var(--ef-paper-elevation) !important;
+  color: var(--ink);
+}
+
+#tools-dialog {
+  --tl-accent: var(--accent-text, var(--clay));
+  --tl-on: var(--on-action);
+  --tl-line: var(--border);
+  --tl-well: var(--surface-subtle);
+}
+[data-theme="dark"] #tools-dialog {
+  --tl-accent: var(--ef-signal);
+  --tl-on: #101010;
+  --tl-line: var(--border);
+  --tl-well: #111316;
+}
+
+dialog.pv .pv-head h2,
+#tools-dialog h2 {
+  font-family: var(--ef-display), var(--sans);
+  font-weight: 800;
+  letter-spacing: 0.01em;
+}
+
+/* Sharp Endfield surfaces inside dialog.pv & #tools-dialog */
+dialog.pv :is(
+  .pv-badge, .pv-head .choice-later, .pv-head .pv-back,
+  .pv-tabs, #dsh-tabs, .pv-tabs [role="tab"], #dsh-tabs [role="tab"],
+  .pv-segments, .defaults-seg, #model-policy, .workspace-options,
+  .pv-segments button, .defaults-seg button, #model-policy button, .workspace-options button,
+  .defaults-model-links, .defaults-model-btn, .pv-grants, .pv-includes, .dsh-toggles,
+  #model-picker-btn, #next-effort, #model-id, .picker-trigger, input:not([type="checkbox"]),
+  textarea, .field-picker, [data-recipient], [data-warning], #parallel-writes-warning,
+  .location-path code, .tools-path, .export-location, .pick-folder, .reset-location, .copy-path,
+  .dsh-session-row, .pv-record summary small, .pv-record ul, .pv-phase,
+  footer [data-close], [data-cancel-goal], [data-load], .access-actions button, .pv-export-footer button
+),
+#tools-dialog :is(
+  .tl-emblem, .tl-icon, .tl-mark, #tools-tabs, #tools-tabs button,
+  #tools-status, .tl-cmd, #tools-steps, #tools-feedback, #tools-guide h3 span:first-child
+) {
+  border-radius: 0 !important;
+}
+
+/* Sharp Endfield tabs with bottom accent rail */
+.pv.pv :is(.pv-tabs, #dsh-tabs),
+#tools-tabs {
+  background: var(--surface-subtle) !important;
+  border: 1px solid var(--border) !important;
+  padding: 2px !important;
+}
+.pv.pv :is(.pv-tabs, #dsh-tabs) [role="tab"][aria-selected="true"],
+#tools-tabs button[aria-selected="true"] {
+  background: var(--surface) !important;
+  color: var(--ink-strong) !important;
+  box-shadow: inset 0 -2px 0 var(--ink-strong) !important;
+  font-weight: 700 !important;
+}
+[data-theme="dark"] .pv.pv :is(.pv-tabs, #dsh-tabs) [role="tab"][aria-selected="true"],
+[data-theme="dark"] #tools-tabs button[aria-selected="true"] {
+  background: #1e2229 !important;
+  color: var(--ef-signal) !important;
+  box-shadow: inset 0 -2px 0 var(--ef-signal) !important;
+}
+
+/* Sharp Endfield segment bars */
+dialog.pv :is(.pv-segments, .defaults-seg, #model-policy, .workspace-options) button:is([aria-checked="true"], [aria-pressed="true"]) {
+  background: #191919 !important;
+  color: #ffffff !important;
+  box-shadow: inset 0 -2px 0 var(--ef-signal) !important;
+  font-weight: 700 !important;
+}
+[data-theme="dark"] dialog.pv :is(.pv-segments, .defaults-seg, #model-policy, .workspace-options) button:is([aria-checked="true"], [aria-pressed="true"]) {
+  background: var(--ef-signal) !important;
+  color: #101010 !important;
+  box-shadow: none !important;
+  font-weight: 800 !important;
+}
+
+/* Sharp Endfield switch controls matching .fast-track / .fast-thumb */
+.pv.pv :is(.pv-grants, .tools-check, .workspace-check, #workspace-advanced) input[role="switch"] {
+  border-radius: 3px !important;
+  background: var(--surface-warm) !important;
+  box-shadow: inset 0 0 0 1px var(--border) !important;
+}
+.pv.pv :is(.pv-grants, .tools-check, .workspace-check, #workspace-advanced) input[role="switch"]::after {
+  border-radius: 2px !important;
+  background: var(--ink-2) !important;
+}
+.pv.pv :is(.pv-grants, .tools-check, .workspace-check, #workspace-advanced) input[role="switch"]:checked {
+  background: #191919 !important;
+  box-shadow: inset 0 0 0 1px var(--ef-signal) !important;
+}
+.pv.pv :is(.pv-grants, .tools-check, .workspace-check, #workspace-advanced) input[role="switch"]:checked::after {
+  background: var(--ef-signal) !important;
+}
+[data-theme="dark"] .pv.pv :is(.pv-grants, .tools-check, .workspace-check, #workspace-advanced) input[role="switch"]:checked {
+  background: var(--ef-signal) !important;
+  box-shadow: none !important;
+}
+[data-theme="dark"] .pv.pv :is(.pv-grants, .tools-check, .workspace-check, #workspace-advanced) input[role="switch"]:checked::after {
+  background: #101010 !important;
+}
+
+/* Hatched Endfield primary action buttons on new v2.8.15 dialogs & subagent composer */
+dialog.pv :is(.primary, #defaults-confirm, #model-confirm),
+#session-access .access-actions button[type="submit"],
+.native-resume.pv button[type="submit"],
+#tools-dialog .tl-primary,
+.branch-compose .branch-send {
+  position: relative;
+  border-radius: 3px !important;
+  background: #242424 !important;
+  color: #ffffff !important;
+  border: 1px solid #242424 !important;
+  padding-left: 18px !important;
+  font-weight: 700 !important;
+  letter-spacing: 0.02em;
+}
+dialog.pv :is(.primary, #defaults-confirm, #model-confirm)::before,
+#session-access .access-actions button[type="submit"]::before,
+.native-resume.pv button[type="submit"]::before,
+#tools-dialog .tl-primary::before,
+.branch-compose .branch-send::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 2px;
+  height: 16px;
+  background: var(--ef-signal);
+}
+dialog.pv :is(.primary, #defaults-confirm, #model-confirm):hover:enabled,
+#session-access .access-actions button[type="submit"]:hover:enabled,
+.native-resume.pv button[type="submit"]:hover:enabled,
+#tools-dialog .tl-primary:hover:enabled,
+.branch-compose .branch-send:hover:enabled {
+  background: #3d3d3d !important;
+  filter: none !important;
+}
+[data-theme="dark"] dialog.pv :is(.primary, #defaults-confirm, #model-confirm),
+[data-theme="dark"] #session-access .access-actions button[type="submit"],
+[data-theme="dark"] .native-resume.pv button[type="submit"],
+[data-theme="dark"] #tools-dialog .tl-primary,
+[data-theme="dark"] .branch-compose .branch-send {
+  background: var(--ef-signal) !important;
+  color: #101010 !important;
+  border-color: var(--ef-signal) !important;
+  font-weight: 800 !important;
+}
+[data-theme="dark"] dialog.pv :is(.primary, #defaults-confirm, #model-confirm)::before,
+[data-theme="dark"] #session-access .access-actions button[type="submit"]::before,
+[data-theme="dark"] .native-resume.pv button[type="submit"]::before,
+[data-theme="dark"] #tools-dialog .tl-primary::before,
+[data-theme="dark"] .branch-compose .branch-send::before {
+  background: #101010;
+}
+[data-theme="dark"] dialog.pv :is(.primary, #defaults-confirm, #model-confirm):hover:enabled,
+[data-theme="dark"] #session-access .access-actions button[type="submit"]:hover:enabled,
+[data-theme="dark"] .native-resume.pv button[type="submit"]:hover:enabled,
+[data-theme="dark"] #tools-dialog .tl-primary:hover:enabled,
+[data-theme="dark"] .branch-compose .branch-send:hover:enabled {
+  background: #f2ff42 !important;
+}
+/* Keep destructive clear-goal action crimson */
+dialog.pv [data-confirm-goal="clear"] {
+  background: var(--crimson) !important;
+  border-color: var(--crimson) !important;
+  color: #ffffff !important;
+}
+dialog.pv [data-confirm-goal="clear"]::before {
+  background: #ffffff !important;
+}
+#dispatch-tools[data-view="export"] .pv-head::before,
+#dispatch-tools[data-view="action"] .pv-head::before {
+  border-radius: 0 !important;
+}
+
+/* 2. Subagent Dock (#branch-dock) inside .ef-dialogue-stage */
+.ef-dialogue-stage > #branch-dock {
+  position: relative;
+  z-index: 1;
+  background: transparent;
+}
+#branch-dock .branch-tabs,
+#branch-dock .branch-tabs button,
+#branch-dock .branch-open,
+#branch-dock [data-children] button:where(:not(.picker-trigger, [role="option"])),
+#branch-dock .branch-receipt,
+#branch-dock .branch-compose textarea,
+#branch-dock .branch-compose .field-picker,
+#branch-dock .branch-split::before {
+  border-radius: 0 !important;
+}
+#branch-dock .branch-tabs {
+  border: 1px solid var(--border);
+  background: var(--surface-subtle);
+}
+#branch-dock .branch-tabs button[aria-pressed="true"] {
+  background: #191919;
+  color: var(--ef-signal);
+  box-shadow: none;
+}
+[data-theme="dark"] #branch-dock .branch-tabs {
+  background: rgba(17, 21, 28, 0.78);
+  border-color: rgba(126, 197, 186, 0.24);
+}
+[data-theme="dark"] #branch-dock .branch-tabs button[aria-pressed="true"] {
+  background: var(--ef-signal);
+  color: #101010;
+  font-weight: 800;
+}
+[data-theme="dark"] #branch-dock .branch-pane {
+  background: rgba(13, 17, 24, 0.76);
+  border: 1px solid rgba(126, 197, 186, 0.22);
+  padding: 10px 12px;
+}
+[data-theme="light"] #branch-dock .branch-pane {
+  background: rgba(252, 251, 247, 0.84);
+  border: 1px solid rgba(42, 120, 110, 0.22);
+  padding: 10px 12px;
+}
+[data-theme="dark"] #branch-dock .branch-group > .branch-turn {
+  background: rgba(17, 21, 28, 0.92);
+}
+
+/* 3. DSH Approvals (#iw-approvals / #approval-content) */
+#approval-content :is(section, form, input, #approval-answers, #approval-deletion, #approval-full),
+:where(.workspace-check, .cli-auto, .workspace-warning, #session-access, #approval-content, .iw-session) input[type="checkbox"] {
+  border-radius: 0 !important;
+}
+#approval-content [data-approval="grant"] {
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--dsh-accent);
+  color: var(--dsh-accent);
+  background: var(--dsh-soft);
+}
+
+/* 4. Goal Toolbar, Paged History, Pickers, Reply Drawer & Overflow Badges */
+.goal-tools {
+  border-radius: 0 !important;
+  border: 1px solid var(--border) !important;
+  border-left: 3px solid var(--provider) !important;
+}
+[data-theme="dark"] .goal-tools {
+  background: rgba(17, 21, 28, 0.68) !important;
+  border-color: rgba(126, 197, 186, 0.22) !important;
+  border-left-color: var(--provider) !important;
+}
+[data-theme="light"] .goal-tools {
+  background: rgba(252, 251, 247, 0.78) !important;
+  border-color: rgba(42, 120, 110, 0.22) !important;
+  border-left-color: var(--provider) !important;
+}
+.goal-tools .pv-phase,
+.goal-tools .pv-goal-actions button,
+.field-picker.picker-trigger,
+.field-picker + .picker-options,
+.field-picker + .picker-options [role="option"],
+.picker-options [role="option"],
+.history-more,
+.history-chat-title,
+#mt-heading,
+#single-heading,
+#mt-expand-btn,
+.reply-drawer > summary,
+#menu-workspace-value,
+#inspection-entry small,
+#inspection-dialog .iw-session :is(input[type="number"], textarea) {
+  border-radius: 0 !important;
+}
+.pv-record::after {
+  border-radius: 0 !important;
+}
+#menu-workspace-value,
+#inspection-entry small {
+  font-family: var(--ef-display), var(--mono);
+  font-weight: 700;
+}
+.receipt-policy {
+  font-family: var(--ef-display), var(--sans);
+  letter-spacing: 0.02em;
+}
+/* Ensure #single-heading stays visible and crisp inside Endfield deck */
+#single-heading {
+  font-weight: 700;
+}
+[data-theme="dark"] #multi-task-deck:has(#single-heading) {
+  background: rgba(13, 17, 25, 0.34) !important;
+}
+[data-theme="light"] #multi-task-deck:has(#single-heading) {
+  background: rgba(235, 232, 221, 0.42) !important;
 }

@@ -1,5 +1,6 @@
 """Strict stdio peer run in its own process by test_live_transports."""
 import json
+import os
 import sys
 import time
 from pathlib import Path
@@ -37,7 +38,11 @@ def request(rid, method, **fields):
 
 
 def main():
-    assert sys.argv[1:] == ["app-server", "--listen", "stdio://"]
+    port = int(os.environ["AGCM_PEER_PORT"])
+    assert len(os.environ["AGCM_PEER_TOKEN"]) == 64
+    assert sys.argv[1:] == ["app-server", "--listen", "stdio://",
+                            "-c", f"mcp_servers.monitor_peer.url='http://127.0.0.1:{port}/mcp'",
+                            "-c", "mcp_servers.monitor_peer.bearer_token_env_var='AGCM_PEER_TOKEN'"]
     sys.stdout.buffer.write(b"startup diagnostic: " + bytes([255, 10]))
     sys.stdout.buffer.flush()
     init = read()

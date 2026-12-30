@@ -133,9 +133,14 @@ const done=job('done',12,35), failed=job('failed',15,33), aborted=job('aborted',
 failed.status='failed'; aborted.status='aborted';
 const unknown=job('unverified',null,18); unknown.status='unverified';
 const jobs=[c,failed,done,b,unknown,a,aborted];
-assert.deepEqual(ids(jobs),['a','b','c','done','failed','aborted','unverified']);
+// Legacy rows carry only a session-level owner. Rank by creation across
+// statuses, with a stable identity tie-break and unknown start times last.
+assert.deepEqual(ids(jobs),['c','aborted','failed','done','a','b','unverified']);
 a.updated_ms=1000; b.updated_ms=2000; a.session_id='rollout';
-assert.deepEqual(ids(jobs),['rollout','b','c','done','failed','aborted','unverified']);
+a.turns.push({started_ms:1000,status:'running',events:[]});
+b.turns[0].dsh_external_started_ms=2000;
+assert.deepEqual(ids(jobs),['c','aborted','failed','done','b','rollout','unverified']);
+assert.deepEqual(ids([...jobs,job('new',3000,null)]),['new','c','aborted','failed','done','b','rollout','unverified']);
 
 const task=job('activity',0,null), turn=task.turns[0];
 const activity=()=>latestTaskActivity(task).text;
@@ -173,7 +178,7 @@ assert.equal(activity(),'命令退出 7：$ git status');
 turn.events.push({kind:'file_change',changes:[{path:'/repo/a.ts',kind:'add'},{path:'b.ts'}]});
 assert.equal(activity(),'新建文件：a.ts 等 2 个文件');
 task.status='failed'; assert.equal(activity(),'命令退出 7：$ git status');
-task.status='aborted'; assert.equal(activity(),'任务已中止 · 共执行 1 条命令');
+task.status='aborted'; assert.equal(activity(),'任务已中止，共执行 1 条命令');
 task.status='completed'; assert.equal(activity(),'共执行 1 条命令');
 turn.final_message='\n### **完成** [检查](https://example.com)\n第二行';
 assert.equal(activity(),'完成 检查');
@@ -225,7 +230,7 @@ const snapshot={sessions:[codex,foreign],conversation_id:'ag',route_executor:'co
   executors:{codex:{available:true},dsh:{available:true}}};
 const post = obj => panel.contentWindow.postMessage({jsonrpc:'2.0',...obj},location.origin);
 let polls=0, lastLimit;
-const stops=[], replies=[], answers=[], steers=[];
+const stops=[], replies=[], answers=[], steers=[],exportsSent=[];
 window.addEventListener('message', e=>{
   if(e.source!==panel.contentWindow || e.data?.id == null) return;
   const {method,params,id}=e.data;
@@ -236,6 +241,12 @@ window.addEventListener('message', e=>{
     calls.push(params.name);
     if(params.name==='get_codex_state') {polls++; lastLimit=params.arguments.limit;}
     result={content:[],structuredContent:params.name==='get_codex_state'?snapshot:{installed_version:'2.3.0'}};
+    if(params.name==='export_monitor_logs'){
+      const a=params.arguments;
+      exportsSent.push(a);
+      result.structuredContent=a.action==='pick_folder'?{path:'/test/export',folder_token:'picked'}:
+        a.action==='open_folder'?{opened:true}:{path:'/test/export/demo.zip',count:1,folder_token:'result'};
+    }
     if(params.name==='cancel_monitor_dispatch') {
       stops.push(params.arguments);
       result={content:[],structuredContent:{requested:true}};
@@ -309,15 +320,15 @@ async function run(){
   post({method:'ui/notifications/tool-result',params:{content:[],structuredContent:snapshot}});
   await until(()=>doc().documentElement.dataset.route==='codex','initial route'); await pause(50);
   check(q('#multi-task-deck').hidden && !q('.chat-pane').classList.contains('is-multitask'),'single mode');
-  check(q('.compact-switcher').offsetHeight>0,'single task picker');
+  check(q('#single-heading').offsetHeight>0,'single task picker');
   const scroll=q('#chat-scroll'), feed=q('#chat-feed'), first=feed.firstElementChild;
   const out=q('.step-out');
   scroll.scrollTop=170; out.scrollTop=48;
   check(scroll.scrollTop===170 && out.scrollTop===48,'initial reading position');
   snapshot.sessions=[dsh,foreign,codex]; await refresh();
   check(!q('#multi-task-deck').hidden && q('.chat-pane').classList.contains('is-multitask'),'multi mode');
-  check(qa('.mt-card').length===2 && qa('.mt-card')[0]===card(codex.session_id),'order and scope');
-  check(q('#multi-deck-summary').textContent==='2 运行中' && qa('.mt-progress .is-waiting').length===2,'both meters');
+  check(qa('.mt-card').length===2 && qa('.mt-card')[0]===card(dsh.session_id),'order and scope');
+  check(q('#multi-deck-summary').textContent==='已加载 2 笔，2 运行中' && qa('.mt-progress .is-waiting').length===2,'both meters');
   check(card(dsh.session_id).querySelector('.is-waiting.mt-activity').textContent.includes('等待 DSH'),'honest waiting');
   const reading=()=>check(feed.firstElementChild===first && scroll.scrollTop===170 && out.scrollTop===48 &&
     card(codex.session_id).getAttribute('aria-pressed')==='true',['Codex node, selection and scroll',feed.firstElementChild===first,scroll.scrollTop,out.scrollTop,card(codex.session_id).getAttribute('aria-pressed')].join(' '));
@@ -327,17 +338,17 @@ async function run(){
   const deckTop=q('#multi-task-deck').getBoundingClientRect().top;
   scroll.scrollTop=400; check(q('#multi-task-deck').getBoundingClientRect().top===deckTop,'deck pinned'); scroll.scrollTop=170;
   check(q('.compact-switcher').offsetHeight===0,'collapsed compact switcher');
-  q('#mt-history-btn').click();
+  q('#mt-heading').click();
   check(q('#task-picker').open && q('.task-options').offsetHeight>0,'history opens');
   check(q('.task-options').getBoundingClientRect().top>=q('.mt-deck-head').getBoundingClientRect().bottom-1,'history placement');
-  check(q('#mt-history-btn svg') && !q('#mt-history-btn').textContent.includes('▾'),'history chevron');
+  check(!q('#mt-history-btn') && q('#mt-heading').getAttribute('aria-controls')==='task-picker','history chevron');
   q('#compact-scope').click();
   check(q('#compact-scope-options').matches(':popover-open'),'history scope in top layer');
   const current=q('#compact-scope-options [aria-selected="true"]');
   check(current.dataset.value==='current','current conversation selected');
   current.dispatchEvent(new panel.contentWindow.KeyboardEvent('keydown',{key:'Escape',bubbles:true,cancelable:true}));
   check(q('#compact-scope-options').hidden && q('#task-picker').open,'Escape closes inner menu only');
-  q('#mt-history-btn').click(); check(!q('#task-picker').open,'history closes');
+  q('#mt-heading').click(); check(!q('#task-picker').open,'history closes');
   dt.events.push({kind:'commentary',text:'DSH 正在分析'}); await refresh();
   check(card(dsh.session_id).textContent.includes('DSH 正在分析'),'live DSH activity'); reading();
   for(const [status,label] of [['completed','已完成'],['failed','执行失败'],['aborted','已中止']]){
@@ -372,12 +383,18 @@ async function run(){
   check(q('.goal-label').textContent.includes('2 / 5'),'goal progress');
   check(!q('.round-pair [data-copy-session],.round-pair [data-export-session],.round-pair [data-export-all],.turn-tools'),'no session actions in turns');
   check(q('#more-menu [data-export-all]') && !q('#menu-export-all').hidden,'global export menu');
-  q('#mt-history-btn').click();
+  q('#mt-heading').click();
   q('#task-options [data-more-session="'+dsh.session_id+'"]').click();
   check(!q('#conversation-menu [data-copy-session]').hidden && !q('#conversation-menu [role=separator]').hidden,'history actions');
   q('#conversation-menu [data-export-session]').click();
   check(q('#dispatch-tools').open && q('#include-native') && !q('#include-native').checked,'export options');
   check(q('#tools-body').textContent.includes('session-dsh') && q('#conversation-menu').hidden,'session and menu scope');
+  q('.pick-folder').click();await until(()=>!q('.export-location').hidden,'session folder');
+  q('#include-native').click();q('.pv-export-footer .primary').click();
+  await until(()=>q('.open-folder'),'session export');
+  q('.open-folder').click();await until(()=>exportsSent.length===3,'session result folder');
+  check(exportsSent.every(a=>a.expected_session_id==='session-dsh'&&a.dispatch_id==='work-dsh'&&a.conversation_id==='ag')&&
+    exportsSent[1].raw&&exportsSent[1].folder_token==='picked'&&exportsSent[2].folder_token==='result','session scope retained');
   q('#dispatch-tools').close();
   delete dt.goal;
   delete dt.native_session_id;
@@ -426,12 +443,12 @@ async function run(){
   check(qa('.mt-card').length===2,'completed wave');
   check(!q('#multi-deck-list').hidden, 'keep aborted task visible');
   dt.status=dsh.status='completed'; await refresh();
-  check(q('#multi-deck-list').hidden, 'completed tasks folded');
+  check(!q('#multi-deck-list').hidden, 'completed tasks remain accessible');
   q('#mt-heading').click();
-  check(!q('#multi-deck-list').hidden,'reopen completed tasks');
+  check(q('#task-picker').open && !q('#multi-deck-list').hidden,'history leaves deck visible');
   q('#mt-heading').click();await refresh();
-  check(q('#multi-deck-list').hidden,'preserve folded deck on refresh');
-  q('#mt-heading').click();
+  check(!q('#task-picker').open && !q('#multi-deck-list').hidden,'preserve visible deck on refresh');
+  if(q('#mt-expand-btn').getAttribute('aria-expanded')==='true')q('#mt-expand-btn').click();
   dt.status=dsh.status='aborted'; await refresh();
   card(codex.session_id).click();
   for(const detail of qa('#chat-feed details')) detail.open=true;
@@ -457,16 +474,24 @@ async function run(){
     }
   }
   check(card('later')===list.firstElementChild && card('older-31')===list.lastElementChild,'large deck order');
-  check(q('#multi-deck-summary').textContent==='共 32 笔 · 1 运行中 · 30 已完成 · 1 已中止','status summary');
+  check(q('#multi-deck-summary').textContent==='已加载 32 笔，1 运行中，30 已完成，1 已中止','status summary');
   check(list.clientHeight<=36 && qa('.mt-card').filter(c=>c.offsetHeight).length===1,'compact list');
   expand.click();
   check(deck.classList.contains('is-deck-expanded') && expand.getAttribute('aria-expanded')==='true' &&
-    expand.textContent==='收起' && list.clientHeight>212,'expand');
+    expand.textContent==='收起','expand');
+  // The divider allocates a share of the available feed height. Font metrics
+  // and native scrollbars change that height between platforms.
+  await until(()=>list.clientHeight>=qa('.mt-card')[2].getBoundingClientRect().bottom-
+    qa('.mt-card')[0].getBoundingClientRect().top && list.scrollHeight>list.clientHeight,'three full task rows');
+  list.scrollTop=list.scrollHeight;
+  check(list.scrollTop>0 && list.lastElementChild.getBoundingClientRect().bottom<=
+    list.getBoundingClientRect().bottom+1,'last task reachable');
+  list.scrollTop=0;
   await refresh();
   check(deck.classList.contains('is-deck-expanded'),'expanded across polls');
   expand.click();
   check(!deck.classList.contains('is-deck-expanded') && expand.getAttribute('aria-expanded')==='false' &&
-    expand.textContent==='展开全部' && list.clientHeight<=36,'collapse');
+    expand.textContent==='展开本页' && list.clientHeight<=36,'collapse');
 
   const menu=q('#conversation-menu'), stop=q('[data-menu-stop]'), del=q('[data-menu-delete]');
   const menuFor=(id,container)=>q('#'+container+' [data-more-session="'+id+'"]').click();
@@ -496,7 +521,7 @@ async function run(){
   right.status=right.turns[0].status='completed'; await refresh();
   menuFor('right','side-list'); check(stop.disabled && !del.disabled,'finished row allows delete only');
   menu.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}));
-  panel.style.width='340px'; await pause(40); q('#mt-history-btn').click();
+  panel.style.width='340px'; await pause(40); q('#mt-heading').click();
   menuFor('left','task-options');
   check(!stop.disabled && !menu.hidden,'compact Codex menu');
   stop.click(); check(stops.length===1 && stop.textContent.includes('确认中止本单'),'confirm scoped Codex stop');
@@ -517,7 +542,7 @@ async function run(){
   const originalInput=input();
   const button=()=>form().querySelector('button');
   check(!input().disabled && !input().readOnly && !button().disabled && button().textContent==='插队发送' &&
-    form().querySelector('small').textContent==='本轮正在执行，发送后将在下一步插队介入。','steer ready during run');
+    form().querySelector('small').textContent==='若本轮已结束，会尝试续跑。','steer ready during run');
   const shortcut=(meta=false)=>input().dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',ctrlKey:!meta,metaKey:meta,bubbles:true}));
   left.turns[0].events.push({kind:'commentary',text:'updated while typing'});
   // Poll without clicking a button that would take focus from the editor.
@@ -534,11 +559,19 @@ async function run(){
   shortcut();
   await until(()=>steers.length===1 && !input().value,'send steer during run');
   check(steers[0].dispatch_id==='live-left' && steers[0].message==='left draft' && steers[0].origin==='panel' &&
-    form().querySelector('small').textContent==='插队指令已提交，将在下一步介入。','steer notice shown');
-  type('left draft'); input().focus(); input().setSelectionRange(2,4);
+    form().querySelector('small').textContent==='已提交，等待执行器接收。','steer notice shown');
+  left.turns[0].panel_steer={steer_id:steers[0].steer_id,delivery_state:'delivered'};
+  await refresh();
+  check(form().querySelector('small').textContent==='补充指令已送达。','delivery only after matching confirmation');
+  left.turns[0].transport_kind='codex_exec';
+  type('left draft'); await refresh();
+  check(button().textContent==='提交补充'&&form().querySelector('small').textContent.includes('exec 不支持中途插话'),'exec follows up');
+  delete left.turns[0].transport_kind; delete left.turns[0].panel_steer;
+  await refresh();
+  input().focus(); input().setSelectionRange(2,4);
   for(const status of ['completed','aborted','failed']){
     left.status=left.turns[0].status=status; left.turns[0].can_continue=true; await refresh();
-    check(!button().disabled && button().textContent==='回复并继续' && form().querySelector('small').textContent==='发送后，将在原会话开始下一轮。' &&
+    check(!button().disabled && button().textContent==='回复并继续' && form().querySelector('small').textContent.includes('回执将发至「'+left.turns[0].conversation_id+'」') &&
       input().value==='left draft' && replies.length===0,'manual continuation '+status);
   }
   left.status=left.turns[0].status='running'; left.turns[0].can_continue=false;

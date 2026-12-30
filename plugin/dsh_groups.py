@@ -25,6 +25,33 @@ def home():
     return dsh_home(resolve=False)
 
 
+def workspace_records(data):
+    """Resolve the primary directory from one DSH registry snapshot."""
+    tables = data.get("tables") if isinstance(data, dict) else None
+    if not isinstance(tables, dict) or not isinstance(tables.get("workspaces"), dict):
+        return
+    environments = tables.get("environments")
+    for wid, row in tables["workspaces"].items():
+        if not isinstance(row, dict):
+            continue
+        directory = row.get("path")
+        if "defaultEnvironmentId" in row:
+            # DSH 0.4 uses the first resource. Never substitute an extra root
+            # or a stale legacy path when the selected environment is missing.
+            eid = row["defaultEnvironmentId"]
+            if not isinstance(eid, str) or not eid or not isinstance(environments, dict):
+                continue
+            env = environments.get(eid)
+            resources = env.get("resources") if isinstance(env, dict) else None
+            if not isinstance(resources, list) or not resources or not isinstance(resources[0], dict):
+                continue
+            if resources[0].get("kind") != "dir":
+                continue
+            directory = resources[0].get("path")
+        if isinstance(directory, str) and directory and "\0" not in directory:
+            yield wid, dict(row, path=directory)
+
+
 _UNSET = object()
 
 

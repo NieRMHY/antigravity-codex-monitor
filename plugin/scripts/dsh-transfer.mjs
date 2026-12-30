@@ -6,6 +6,7 @@ import { basename, dirname, join, isAbsolute } from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { home, identity, validate, publish, publishBytes } from './dsh-session.mjs';
+import { canMoveHistory, workspaceDirectory } from './dsh-management.mjs';
 
 const active = new Set();
 const digest = bytes => createHash('sha256').update(bytes).digest('hex');
@@ -108,8 +109,29 @@ export async function candidates(ctx, req, signal) {
   return { sessions: sessions.sort((a, b) => a.session.localeCompare(b.session)), busy, unavailable };
 }
 
+function memberships(registry, id) {
+  if (registry.environments) {
+    const owner = registry.resolveBySession(id);
+    return owner ? [owner.id] : [];
+  }
+  return registry.list().filter(w => w.sessionIds.includes(id)).map(w => w.id);
+}
+
 async function setMembership(registry, header, targets, old) {
   const id = header.id;
+  if (registry.environments) {
+    // 0.4 enforces one owner per session. Both forward and rollback paths
+    // use the journaled owners, including recovery between detach and attach.
+    const owner = registry.resolveBySession(id);
+    check(targets.length <= 1 && (!owner || old.includes(owner.id) || targets.includes(owner.id)), 'membership');
+    const target = targets.length ? registry.get(targets[0]) : null;
+    check(!targets.length || target, 'membership');
+    await registry.indexHeaders([header]);
+    if (owner && owner.id !== target?.id) await owner.detachSession(id);
+    if (target && (owner?.id !== target.id || !target.sessionIds.includes(id))) await target.attachSession(id);
+    check(registry.resolveBySession(id)?.id === target?.id && (!target || target.sessionIds.includes(id)), 'membership');
+    return;
+  }
   // DSH 0.3 filters candidate ids by the indexed cwd. Remember the
   // previous memberships BEFORE changing this index.
   await registry.indexHeader(header, { status: 'directory', path: await realpath(header.cwd) });
@@ -144,8 +166,9 @@ async function rollback(ctx, record, heldWriter = false) {
     check(from.cwd === record.to && (await p.stat(id))?.header.cwd === from.cwd, 'changed');
     await restore(pathFor('bindings', id), before.binding);
     await restore(pathFor('origins', id), before.origin);
-    const dest = ctx.get('workspaceRegistry').get(workspace);
-    if (record.attach && dest?.sessionIds.includes(id)) await dest.detachSession(id);
+    const registry = ctx.get('workspaceRegistry'), dest = registry.get(workspace);
+    if (members) await setMembership(registry, from, members, [workspace]);
+    else if (record.attach && dest?.sessionIds.includes(id)) await dest.detachSession(id);
     await unlink(pathFor('moving', id));
     return;
   }
@@ -231,12 +254,12 @@ export async function recoverTransfers(ctx) {
   }
 }
 
-async function rewrite(ctx, log, dest, before, save, tx) {
+async function rewrite(ctx, log, dest, to, before, save, tx) {
   const { header: from, inheritedEventCount } = log;
-  const id = from.id, to = dest.path;
+  const id = from.id;
   const p = ctx.get('sessionPersistence'), registry = ctx.get('workspaceRegistry');
-  check(typeof p.locate === 'function' && typeof registry.indexHeader === 'function', 'unsupported');
-  const members = registry.list().filter(w => w.sessionIds.includes(id)).map(w => w.id);
+  check(canMoveHistory(p, registry), 'unsupported');
+  const members = memberships(registry, id);
   const record = { id, from, to, token: randomUUID(), workspace: dest.id, members, before, transaction: tx };
   const { dir, backup, target } = await journalPaths(p, record);
   const snap = await p.stat(id);
@@ -306,13 +329,14 @@ export async function transfer(ctx, req) {
   try {
     const registry = ctx.get('workspaceRegistry'), p = ctx.get('sessionPersistence');
     const dest = registry.get(target);
-    check(dest?.path && await realpath(dest.path) === req.path, 'changed');
+    const directory = workspaceDirectory(registry, dest);
+    check(directory && await realpath(directory) === req.path, 'changed');
     const snapshot = await p.stat(id);
     const header = snapshot?.header;
     check(header?.id === id && !['subagent', 'side'].includes(header.origin) &&
       header.cwd && await realpath(header.cwd) === await realpath(origin), 'directory');
     if (req.standalone) check(String(snapshot.revision) === req.revision, 'changed');
-    const needsMove = move && await realpath(header.cwd) !== dest.path;
+    const needsMove = move && await realpath(header.cwd) !== directory;
     if (needsMove) check(snapshot.location?.kind === 'jsonl' && p.acquireWriteLease, 'unsupported');
     if (tx) check(p.acquireWriteLease, 'unsupported');
     lock = await (p.acquireWriteLease ? p.acquireWriteLease(header) :
@@ -338,38 +362,44 @@ export async function transfer(ctx, req) {
       try { await validate(before.binding ? prior : saved.checkout, cwd); } catch { throw Error('directory'); }
     }
     const current = await identity(cwd);
-    const binding = { ...current, nativeOrigin: move ? dest.path : header.cwd,
+    const binding = { ...current, nativeOrigin: move ? directory : header.cwd,
       workspaceId: move ? dest.id : prior.workspaceId, skipLocal: req.localFiles === false,
-      memoryOnly: !move && dest.path !== header.cwd, shareWorkspace: true,
-      shared: dest.path === current.dir ? undefined : dest.path, sourceIdentity: await identity(dest.path) };
+      memoryOnly: !move && directory !== header.cwd, shareWorkspace: true,
+      shared: directory === current.dir ? undefined : directory, sourceIdentity: await identity(directory) };
     const info = req.standalone ? { ...saved, unmanaged: true, imported: true } :
       { ...saved, conversation, dispatch, imported: !!req.imported, unmanaged: false };
     info.checkout = current;
     info.skipLocal = binding.skipLocal;
     info.memory = binding.memoryOnly ?
-      { origin: binding.nativeOrigin, source: dest.path, identity: binding.sourceIdentity } : undefined;
+      { origin: binding.nativeOrigin, source: directory, identity: binding.sourceIdentity } : undefined;
     if (move) Object.assign(info, { target: dest.id, group: 'existing', native: true, automatic: true, label: undefined });
     for (const sub of ['bindings', 'origins', 'moving']) await mkdir(join(home, sub), { recursive: true, mode: 0o700 });
     const save = async () => {
+      check(workspaceDirectory(registry, registry.get(target)) === directory, 'changed');
       await publish(file, binding);
       try { await publish(meta, info); }
       catch (e) { await restore(file, before.binding); throw e; }
     };
     let backup;
-    if (needsMove) backup = await rewrite(ctx, log, dest, before, save, tx);
+    if (needsMove) backup = await rewrite(ctx, log, dest, directory, before, save, tx);
     else {
       const attach = move && !dest.sessionIds.includes(id);
+      // Two 0.4 workspaces can share a main directory. Changing owner
+      // still needs a recoverable detach/attach even without a log rewrite.
+      const members = attach && registry.environments ? memberships(registry, id) : undefined;
       const journal = pathFor('moving', id);
       const record = { id, from: header, to: header.cwd, workspace: dest.id, metadataOnly: true,
-        files: [], attach, before, transaction: tx };
-      if (tx) await publish(journal, record);
+        files: [], attach, members, before, transaction: tx };
+      if (tx || members) await publish(journal, record);
       try {
-        if (attach) await dest.attachSession(id);
+        if (members) await setMembership(registry, header, [dest.id], members);
+        else if (attach) await dest.attachSession(id);
         await save();
         if (tx) await publish(journal, { ...record, ready: true });
+        else if (members) await unlink(journal);
       }
       catch (error) {
-        if (tx) await rollback(ctx, record);
+        if (tx || members) await rollback(ctx, record);
         else if (attach && dest.sessionIds.includes(id)) await dest.detachSession(id);
         throw error;
       }

@@ -291,6 +291,27 @@ class CodexQuotaTests(unittest.TestCase):
         self.assertIsNone(dashboard._QUOTA_STATE["source_stamp"])
         self.assertNotIn(dashboard.path_key(old), dashboard._QUOTA_FILE_CACHE)
 
+    def test_large_native_quotas_keep_noncanonical_records_and_append_boundary(self):
+        path = self.write_rollout("hot", self.earlier, used=25.)
+        record = json.loads(path.read_bytes().splitlines()[-1])
+        record["payload"]["info"] = {"notice": "x"*4096}
+        def compact(row):
+            return json.dumps(row, separators=(",", ":")).encode()
+        noise = compact(dict(timestamp=self.later, ordinal=1, type="event_msg",
+                             payload=dict(type="item_completed", item=record["payload"])))
+        self.assertTrue(dashboard._QUOTA_NOOP.match(noise))
+        self.assertFalse(dashboard._QUOTA_NOOP.match(compact(record)))
+        path.write_bytes(noise + b"\n" + compact(record) + b"\n")
+        self.assertEqual(dashboard.latest_codex_quota([path])["primary"]["remaining_percent"], 75.)
+        record["payload"]["rate_limits"]["primary"]["used_percent"] = 6.
+        reversed_row = compact(dict(payload=record["payload"], type="event_msg", timestamp=self.later))
+        with path.open("ab") as f:
+            f.write(noise + b"\n" + reversed_row[:-1])
+        self.assertEqual(dashboard.latest_codex_quota([path])["primary"]["remaining_percent"], 75.)
+        with path.open("ab") as f:
+            f.write(reversed_row[-1:] + b"\n")
+        self.assertEqual(dashboard.latest_codex_quota([path])["primary"]["remaining_percent"], 94.)
+
     def test_appended_quota_reads_only_new_lines_and_retries_partial_records(self):
         path = self.write_rollout("hot", self.earlier, used=25.0)
         other = self.write_rollout("other", self.later, used=40.0)
@@ -348,6 +369,28 @@ class CodexQuotaTests(unittest.TestCase):
         compressed.unlink()
         self.assertIsNone(dashboard.latest_codex_quota())
         self.assertNotIn(dashboard.path_key(compressed), dashboard._QUOTA_FILE_CACHE)
+
+    @unittest.skipIf(dashboard.run_models.zstd is None, "requires Zstandard")
+    def test_cold_global_quota_reuses_only_the_matching_compressed_summary(self):
+        def write(ts, used):
+            path = self.write_rollout("batch", ts, used=used)
+            target = path.with_suffix(".jsonl.zst")
+            with dashboard.run_models.zstd.open(target, "wb") as stream:
+                stream.write(path.read_bytes() + b"\n" * int(used))
+            path.unlink()
+            return target
+        path = write(self.earlier, 5.)
+        summary = dashboard.parse_rollout(path, summary_only=True)
+        self.assertIsNone(dashboard._QUOTA_STATE["quota"])
+        with patch.object(dashboard, "open_rollout", side_effect=AssertionError("duplicate decompression")):
+            self.assertEqual(dashboard.latest_codex_quota([path]), summary.quota)
+        before = dashboard.run_models.signature(path)
+        write(self.later, 25.)
+        if dashboard.run_models.signature(path) == before:
+            os.utime(path, ns=(before[1], before[1] + 1_000_000_000))
+        self.assertEqual(dashboard.latest_codex_quota([path])["primary"]["remaining_percent"], 75.)
+        path.unlink()
+        self.assertIsNone(dashboard.latest_codex_quota())
 
     def test_concurrent_polls_share_one_discovery_window(self):
         path = self.write_rollout("hot", self.later)
@@ -513,7 +556,7 @@ async function run() {
       for (const [primary, secondary, absent, label, titles] of [
         [short, null, false, '5h 82%', [en ? '5-hour window' : '5小时窗口']],
         [null, long, false, en ? '7d 27%' : '周 27%', [en ? '7-day window' : '7日窗口']],
-        [short, long, false, en ? '5h 82% · 7d 27%' : '5h 82% · 周 27%', en ? ['5-hour window','7-day window'] : ['5小时窗口','7日窗口']],
+        [short, long, false, en ? '5h 82%, 7d 27%' : '5h 82%，周 27%', en ? ['5-hour window','7-day window'] : ['5小时窗口','7日窗口']],
         [null, null, false, en ? 'Quota unavailable' : '额度暂无', []],
         [null, null, true, en ? 'Quota unavailable' : '额度暂无', []],
         [{...short, resets_at_ms:updated, window_minutes:30}, null, false, en ? '30m Stale' : '30分钟 待刷新',

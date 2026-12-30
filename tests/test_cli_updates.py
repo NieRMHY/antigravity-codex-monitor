@@ -500,7 +500,7 @@ async function run(){
   delete statusData.available_version;
   Object.assign(statusData.cli,{current:'0.177.3',monitor_update:false});
   hit('#cli-badge');await show();
-  check(q('#cli-terminal').textContent.includes('0.172.0 → 0.177.3')&&q('#cli-active').textContent==='Monitor · 0.177.3','terminal only');
+  check(q('#cli-terminal').textContent.includes('0.172.0, update available: 0.177.3')&&q('#cli-active').textContent==='Monitor uses: 0.177.3','terminal only');
   check(q('#release-install').hidden,'no plugin update');
   hit('#cli-install');
   await until(()=>q('#cli-install').hidden&&q('#cli-result').textContent.includes('updated'),'updated');

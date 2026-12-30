@@ -2,6 +2,8 @@ import { watch } from 'node:fs';
 import { createHash, randomUUID } from 'node:crypto';
 import { readdir, readFile, rename, unlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { watchChildren } from './dsh-children.mjs';
+import { workerPeer } from './dsh-dispatch.mjs';
 
 let buildUserMessage;
 async function makeUserMessage(text) {
@@ -50,20 +52,39 @@ export function apply(ctx) {
   ctx.on('dispose',()=>close?.());
 }
 
-export function watchSteer(ctx,dir,attempt,rootAgent,rpcId) {
+export function watchSteer(ctx,dir,attempt,rootAgent,rpcId,current=()=>true) {
 
   let timer = null;
   let watcher = null;
   let draining = false;
   let queued = false;
-  const delivered = new Set();
+  const delivered = new Map();
+  const children = watchChildren(ctx,dir,attempt,rootAgent);
+  const closePeer = workerPeer(rootAgent,dir,attempt,()=>rootAgent &&
+    ctx.get('agents')?.get(rootAgent.id)===rootAgent && current());
+  const receipts = new Map();
 
   async function drain() {
     if (draining) { queued = true; return; }
     if (!rootAgent || ctx.get('agents')?.get(rootAgent.id) !== rootAgent) return;
     draining = true;
     try {
-      const names = (await readdir(dir)).filter(n => n.startsWith('steer-') && n.endsWith('.json')).sort();
+      const files = await readdir(dir);
+      for (const name of files.filter(n=>/^child-in-[a-f0-9]{64}\.json$/.test(n))) {
+        const input = join(dir,name);
+        let rec;
+        try { rec = JSON.parse(await readFile(input,'utf8')); }
+        catch { continue; }
+        if (!rootAgent || rec?.attempt !== attempt || rec.root !== rootAgent.id || typeof rec.id !== 'string' ||
+            typeof rec.message !== 'string' || !rec.message.trim() ||
+            name !== 'child-in-'+createHash('sha256').update(rec.id).digest('hex')+'.json') continue;
+        if (!receipts.has(rec.id)) receipts.set(rec.id,children.deliver(rec).catch(()=>({state:'unknown'})));
+        const {id,attempt:batch,root,sid,token,mode} = rec;
+        await publish(join(dir,name.replace('child-in-','child-out-')),
+          {id,attempt:batch,root,sid,token,mode,...await receipts.get(id)});
+        await unlink(input).catch(()=>{});
+      }
+      const names = files.filter(n => n.startsWith('steer-') && n.endsWith('.json')).sort();
       const messages = [];
       for (const name of names) {
         const file = join(dir, name);
@@ -86,25 +107,36 @@ export function watchSteer(ctx,dir,attempt,rootAgent,rpcId) {
       }
       messages.sort((a,b) => (a.rec.sequence ?? 0) - (b.rec.sequence ?? 0));
       for (const {file, rec, key} of messages) {
-        if (!rootAgent) return;
+        if (!rootAgent || !current()) return;
         const mode = rec.delivery_mode === 'followup' ? 'followup' : 'steer';
         if (!delivered.has(rec.steer_id)) {
           const msg = await makeUserMessage(rec.message);
+          if(!current()) return;
           if(rpcId) msg.source={kind:'user',rpcId};
-          if (mode === 'followup' && typeof rootAgent.followup === 'function') {
+          if (rec.peer) {
+            // Never interrupt a task to deliver a reminder. A thrown exception
+            // may occur after enqueue, so cache that ambiguity across file retries.
+            let state='unavailable';
+            if (rootAgent && current() && typeof rootAgent.followup === 'function') {
+              try { state = (await rootAgent.followup(msg)) === false ? 'unavailable' : 'accepted'; }
+              catch { state='unknown'; }
+            }
+            delivered.set(rec.steer_id,state);
+          } else if (mode === 'followup' && typeof rootAgent.followup === 'function') {
             rootAgent.followup(msg);
           } else if (typeof rootAgent.steer === 'function') {
             rootAgent.steer(msg);
           } else {
             continue;
           }
-          delivered.add(rec.steer_id);
+          if (!rec.peer) delivered.set(rec.steer_id,'accepted');
         }
         await publish(join(dir, 'sack-' + key + '.json'), {
           steer_id: rec.steer_id,
           attempt_id: attempt,
           session_id: rootAgent.id,
           delivery_mode: mode,
+          ...(rec.peer ? {state:delivered.get(rec.steer_id)} : {}),
         });
         await unlink(file).catch(() => {});
       }
@@ -118,7 +150,7 @@ export function watchSteer(ctx,dir,attempt,rootAgent,rpcId) {
 
   try {
     watcher = watch(dir, {persistent:false}, (_event, name) => {
-      if (!name || (name.startsWith('steer-') && name.endsWith('.json'))) void drain();
+      if (!name || ((name.startsWith('steer-') || name.startsWith('child-in-')) && name.endsWith('.json'))) void drain();
     });
     watcher.on('error', () => { watcher?.close(); watcher = null; });
   } catch { /* The interval also covers filesystems without native notifications. */ }
@@ -126,6 +158,8 @@ export function watchSteer(ctx,dir,attempt,rootAgent,rpcId) {
   timer = setInterval(() => { void drain(); }, watcher ? 1000 : 100);
   timer.unref?.();
   return () => {
+    closePeer();
+    children.close();
     watcher?.close();
     rootAgent = null;
     clearInterval(timer);

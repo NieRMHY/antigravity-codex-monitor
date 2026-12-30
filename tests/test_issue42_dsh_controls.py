@@ -133,13 +133,18 @@ class Issue42ControlsTests(unittest.TestCase):
 
     def test_feature1_dsh_per_dispatch_model_policy_and_catalog_visibility(self):
         with patch.object(routing, "executable", side_effect=lambda name: name == "dsh" and "dsh" or None):
-            # Default policy is inherit_only -> explicit dsh_model must be rejected.
-            locked = dump_result(mcp_server.open_codex_monitor(
+            # Explicit models opt this executor into custom selection.
+            first = dump_result(mcp_server.open_codex_monitor(
                 dispatch_id="d1", conversation_id="chat", prompt="hello", cwd=str(self.cwd),
                 dsh_model="magpie/claude-opus-4",
             ))
-            self.assertTrue(locked["isError"])
-            self.assertEqual(locked["structuredContent"]["code"], "model_override_locked")
+            self.assertFalse(first["isError"])
+            with routing.connection(True) as db:
+                self.assertEqual(tuple(db.execute("SELECT policy,model FROM dsh_settings WHERE conversation='chat'").fetchone()),
+                                 ("allow_override", None))
+                self.assertEqual(db.execute("SELECT model FROM dsh_launch_settings WHERE id='d1'").fetchone()[0],
+                                 "magpie/claude-opus-4")
+                db.execute("UPDATE jobs SET status='completed' WHERE id='d1'")
 
             routing.save_dsh_model_settings("chat", policy="allow_override", effort="low")
             ok = dump_result(mcp_server.open_codex_monitor(
@@ -307,6 +312,28 @@ assert.deepEqual(resolvedCalls, [['magpie', 'claude-opus-4'], ['deepseek-officia
         replay = dump_result(mcp_server.steer_monitor_dispatch("done-job", "continue please", steer_id="s-cont",
                                                                conversation_id="chat", fallback="continue"))
         self.assertTrue(replay["structuredContent"]["steer_receipt"]["replayed"])
+
+    def test_panel_steer_feedback_is_scoped_to_current_attempt(self):
+        self.seed_job("steer-panel", executor="codex", sid=None, status="running")
+        with routing.connection(True) as db:
+            db.execute("UPDATE jobs SET attempt_id='try-1',transport_kind='codex_exec' WHERE id='steer-panel'")
+
+        def turn():
+            sessions = []
+            routing.merge_sessions(sessions, 10, (), lambda p: ("k", p, "proj", False), str, "chat")
+            return sessions[0]["turns"][0]
+
+        with patch.object(routing, "reap_interrupted"):
+            for key, origin in (("one","panel"), ("two","panel"), ("agent","agent")):
+                routing.submit_steer("chat", "steer-panel", key, "private", origin=origin)
+        self.assertEqual(turn()["transport_kind"], "codex_exec")
+        self.assertEqual(turn()["panel_steer"], {"steer_id":"two", "delivery_state":"accepted"})
+        routing.mark_steer_delivered("one")
+        routing.mark_steer_failed("two", "internal error")
+        self.assertEqual(turn()["panel_steer"], {"steer_id":"two", "delivery_state":"failed"})
+        with routing.connection(True) as db:
+            db.execute("UPDATE jobs SET attempt_id='try-2' WHERE id='steer-panel'")
+        self.assertNotIn("panel_steer", turn())
 
     def test_feature3_codex_live_steer_and_http_endpoint(self):
         fake_codex = self.root / "fake_codex.py"
@@ -499,6 +526,10 @@ onDispose();
             def poll(self): return 0
             def wait(self): return 0
 
+        profile = self.root / "profiles/desktop"
+        profile.mkdir(parents=True,exist_ok=True)
+        (profile/"cordis.patch.yml").write_text(json.dumps([dict(id="subagent-model-selection-settings",
+            config=dict(enabled=True,allowedModels=[dict(provider="magpie",model="group/flash-2")]))]),encoding="utf8")
         for allow_val, expect_patch in ((0, True), (1, False)):
             captured_cmds.clear()
             job = dict(id="j", conversation="fresh-chat", cwd=workdir_str, mode="read-only", effort="low",
@@ -512,6 +543,7 @@ onDispose();
             self.assertEqual(status, "completed")
             has_patch = str(PLUGIN / "dsh-no-subagent.yml") in captured_cmds[0]
             self.assertEqual(has_patch, expect_patch)
+            self.assertEqual(any(arg.endswith("monitor-child-models.yml") for arg in captured_cmds[0]),bool(allow_val))
 
     @unittest.skipUnless(REAL_DSH, "requires DeepSeek Harness")
     def test_real_dsh_subagent_toggle_and_live_steer(self):
@@ -695,7 +727,7 @@ onDispose();
         self.assertNotIn('id="full-access-note"', html)
         self.assertNotIn('id="live-pill"', html)
         self.assertNotIn('id="menu-access-note"', html)
-        self.assertIn("输入插队补充指令，将在下一步介入…", en)
+        self.assertIn("输入补充指令…", en)
         self.assertIn("插队已送达", en)
         self.assertIn('data-origin="', html)
         self.assertIn("dispatcher_model", html)
@@ -713,10 +745,7 @@ onDispose();
                 text='session "s-1" is already owned by an active write handle'))
             diagnostics.write(b'dsh: session "s-1" is already owned by an active write handle\n')
             return "failed"
-        plan = SimpleNamespace(record=lambda: {}, resume_source=None, parallel_source=None, repo=self.cwd, relative=".", target=None)
         with patch.object(dispatch_worker, "run_dsh", side_effect=fake_run_dsh), \
-             patch.object(dispatch_worker.routing, "claim_job_resources", return_value=plan), \
-             patch.object(dispatch_worker.dispatch_workspace, "working_directory", return_value=self.cwd), \
              patch.object(dispatch_worker.dsh_control, "live_run") as mock_live:
             mock_live.return_value.__enter__.return_value = ({}, None)
             mock_live.return_value.__exit__.return_value = False

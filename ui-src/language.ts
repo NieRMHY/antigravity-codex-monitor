@@ -5,7 +5,9 @@ export let language: Language = 'zh-CN';
 const messages: Record<string, string> = english;
 
 const singularMessages: Record<string, string> = {
-  ' · 共执行 {0} 条命令': ' · Ran {0} command', '共执行 {0} 条命令': 'Ran {0} command', '涉及 {0} 个文件': 'Changed {0} file',
+  '已导出 {0} 笔派单': 'Exported {0} dispatch', '已导出主聊天和 {0} 笔派单': 'Exported the main chat and {0} dispatch',
+  '匹配 {0} 笔': '{0} match', '共 {0} 笔': '{0} task',
+  '，共执行 {0} 条命令': ', ran {0} command', '共执行 {0} 条命令': 'Ran {0} command', '涉及 {0} 个文件': 'Changed {0} file',
   '{0}轮': '{0} round', '{0} 轮': '{0} round', '{0} 条命令': '{0} command', '{0} 个文件': '{0} file',
   '另有 {0} 条较早的回复': '{0} earlier reply', '另有 {0} 条文件记录': '{0} more file record',
 };

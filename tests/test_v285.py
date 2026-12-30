@@ -34,9 +34,14 @@ class WriteHandler(helpers.SlowHandler):
         if request.get("stream") and "fixture-write" not in str(request["messages"]):
             self.server.tools = [t["name"] for t in request.get("tools", [])]
             self.server.shared = "project-memory-proof" in str(request["messages"])
-            return self.tool(
-                request, "fixture-write", "write", dict(file_path="native-proof.txt", content="checkout only")
-            )
+            args = dict(file_path="native-proof.txt", content="checkout only")
+            # DSH Desktop can default to PTC, which exposes write through
+            # run_code. Exercise the same operation and permission checks.
+            if "write" not in self.server.tools and "run_code" in self.server.tools:
+                args = dict(code="inspect(await tools.write(" + json.dumps(args) + "))",
+                            description="Test native write in the isolated checkout")
+                return self.tool(request, "fixture-write", "run_code", args)
+            return self.tool(request, "fixture-write", "write", args)
         original = self.rfile
         try:
             self.rfile = io.BytesIO(raw)

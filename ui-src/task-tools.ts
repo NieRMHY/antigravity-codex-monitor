@@ -1,5 +1,6 @@
-import { bindPicker, type PickerOption } from './picker';
-import { tr } from './language';
+import { panelIcon } from './panel-views';
+import { bindPicker, bindSegments, type PickerOption } from './picker';
+import { tr, language } from './language';
 
 export type DshOptions = {
   agent?: string;
@@ -27,6 +28,7 @@ type RecordTurn = {
   goal?: Goal;
   goal_attempt?: string;
   can_continue?: boolean;
+  dsh_external_running?: boolean;
   continue_revision?: string;
 };
 type Props = {
@@ -49,24 +51,34 @@ export type SessionTarget = {
   native_session_id: string;
 };
 
+export function goalPhaseLabel(phase: string): string {
+  switch (phase) {
+    case 'active': return tr('执行中');
+    case 'complete': return tr('已完成');
+    case 'blocked': return tr('阻塞');
+    case 'paused': return tr('已暂停');
+    case 'cleared': return tr('已清除');
+    case 'interrupted': return tr('已中断');
+    default: return phase;
+  }
+}
+
 export function goalTools(t: RecordTurn, esc: Props['escape']) {
   if (!t.goal) return '';
   const g = t.goal;
-  const phase: Record<string, string> = {
-    active: tr('执行中'),
-    complete: tr('已完成'),
-    blocked: tr('阻塞'),
-    paused: tr('已暂停'),
-    cleared: tr('已清除'),
-    interrupted: tr('已中断'),
-  };
-  const controls =
-    g.phase === 'active' && t.status === 'running'
-      ? `<button data-goal-action="pause">${tr('暂停目标')}</button><button data-goal-action="clear">${tr('清除目标')}</button>`
-      : ['paused', 'blocked', 'interrupted'].includes(g.phase) && t.can_continue
-        ? `<button data-goal-action="resume">${tr('恢复目标')}</button>`
-        : '';
-  return `<div class="goal-tools" data-tools-id="${esc(t.dispatch_id)}"><span class="goal-label">${tr('长期目标')} · ${esc(phase[g.phase] || g.phase)} · ${esc(g.rounds)} / ${esc(g.limit)} ${tr('轮')}</span>${controls}</div>`;
+  const action = (name: 'pause'|'resume'|'clear', label: string) =>
+    `<button type="button" data-goal-action="${name}">${panelIcon(name)}${label}</button>`;
+  const controls = g.phase === 'active' && t.status === 'running'
+    ? action('pause',tr('暂停目标'))+action('clear',tr('清除目标'))
+    : ['paused','blocked','interrupted'].includes(g.phase)&&t.can_continue&&!t.dsh_external_running
+      ? action('resume',tr('恢复目标')) : '';
+  const history = t.conversation_id && t.dispatch_id
+    ? `<button type="button" class="goal-history-btn" data-checkpoints="${esc(t.dispatch_id)}" data-owner="${esc(t.conversation_id)}">${panelIcon('clock')}${tr('进度记录')}</button>` : '';
+  return `<div class="goal-tools" data-tools-id="${esc(t.dispatch_id)}">
+    <div class="goal-label">${panelIcon('goal')}${tr('长期目标')}
+      <span class="pv-phase" data-phase="${esc(g.phase)}">${esc(goalPhaseLabel(g.phase))}</span>
+      <span class="pv-count">${esc(g.rounds)} / ${esc(g.limit)} ${tr('轮')}</span></div>
+    <div class="pv-goal-actions">${history}${controls}</div></div>`;
 }
 
 async function copy(value: string) {
@@ -98,6 +110,9 @@ export function wireTaskTools({ current, find, escape: esc, save, call }: Props)
     document.getElementById('tools-title')!.textContent = title;
     message.textContent = '';
     body.innerHTML = html;
+    const back = dialog.querySelector<HTMLButtonElement>('.pv-back')!;
+    back.hidden = !body.querySelector('.dsh-form');
+    dialog.dataset.view = back.hidden ? 'action' : 'dsh';
     if (!dialog.open) dialog.showModal();
     dialog.scrollTop = 0;
     return ++seq;
@@ -134,7 +149,7 @@ export function wireTaskTools({ current, find, escape: esc, save, call }: Props)
       </div>
       <div class="tools-scroll dsh-pages">
       <section class="tool-section" id="dsh-workspace">
-        <div class="tool-field"><label for="dsh-group">${groupLabel}</label>
+        <div class="tool-field"><label for="dsh-group">${groupLabel}${global && groupLabel ? ` <small class="picker-badge">${tr('推荐')} · ${tr('使用项目文件夹')}</small>` : ''}</label>
           <button id="dsh-group" name="group" type="button" aria-describedby="group-hint dsh-destination"></button></div>
         <div class="tool-field" hidden><label for="dsh-target">${targetLabel}</label>
           <button id="dsh-target" name="target" type="button"></button></div>
@@ -149,10 +164,10 @@ export function wireTaskTools({ current, find, escape: esc, save, call }: Props)
           </div>
           <label class="tool-field">${tr('工作区名称')}<input name="workspaceTitle" maxlength="80" autocomplete="off"></label>
           <div class="dsh-toggles">
-            <label class="workspace-check"><input type="checkbox" name="sync">${tr('同时绑定本项目的其他文件夹')}</label>
-            <label class="workspace-check"><input type="checkbox" name="copy">${tr('复制一次项目指令文件')}</label>
+            <label class="workspace-check"><input type="checkbox" role="switch" name="sync">${tr('同时绑定本项目的其他文件夹')}</label>
+            <label class="workspace-check"><input type="checkbox" role="switch" name="copy">${tr('复制一次项目指令文件')}</label>
             <div class="dsh-caption">
-              <label class="workspace-check"><input type="checkbox" name="local" checked aria-describedby="dsh-instructions">${tr('共享本地指令文件')}</label>
+              <label class="workspace-check"><input type="checkbox" role="switch" name="local" checked aria-describedby="dsh-instructions">${tr('共享本地指令文件')}</label>
               ${info('dsh-instructions', tr('哪些指令会共享？'))}
             </div>
             <p id="dsh-instructions" class="dsh-explain" hidden>${tr('默认读取工作区的 AGENTS.md 和 CLAUDE.md。勾选后也会读取 AGENTS.local.md 和 CLAUDE.local.md。复制时同样适用。')}</p>
@@ -164,7 +179,7 @@ export function wireTaskTools({ current, find, escape: esc, save, call }: Props)
               <p id="history-hint" class="dsh-explain" hidden></p>
               <p id="history-warning" hidden></p>
             </div>
-            <label class="workspace-check"><input type="checkbox" name="native" checked>${tr('包含独立的 DSH 会话')}</label>
+            <label class="workspace-check"><input type="checkbox" role="switch" name="native" checked>${tr('包含独立的 DSH 会话')}</label>
             <div class="tool-field" hidden><label for="dsh-source">${tr('会话来源')}</label>
               <button type="button" id="dsh-source" name="nativeSource"></button></div>
           </div>
@@ -182,7 +197,7 @@ export function wireTaskTools({ current, find, escape: esc, save, call }: Props)
           <button id="dsh-mode" name="mode" type="button"></button></div>
         <div class="goal-fields" hidden><label class="tool-field">${tr('最大轮数')}<input type="number" inputmode="numeric" required min="1" max="1000" name="rounds"></label>
         <label class="tool-field">${tr('回报间隔（分钟）')}<input type="number" inputmode="numeric" required min="0" max="1440" name="minutes"></label></div>
-        <p data-goal-hint hidden>${tr('长期目标会持续消耗额度。回报间隔填 0 可关闭定时回报。')}</p>
+        <p data-goal-hint hidden>${language==='en'?'Checkpoints are silent. Set 0 to disable them. Timer polling uses additional turns.':'进度仅记录，不唤醒聊天。填 0 关闭记录。另设的定时轮询仍消耗回合。'}</p>
         <div id="dsh-git" hidden>
           <div class="dsh-caption">${tr('Git 隔离')}${info('dsh-git-note',tr('任务在哪个目录执行？'))}<span id="dsh-execution"></span></div>
           <p id="dsh-git-note" class="dsh-explain" hidden>${tr('新任务沿用对话的 Git 设置，也可以单独指定。续派继续使用原目录。')}</p>
@@ -219,19 +234,11 @@ export function wireTaskTools({ current, find, escape: esc, save, call }: Props)
       else el.value = String(v);
     }
     if (group.value !== 'existing') group.value = 'project';
-    const syncGroup = bindPicker(
-      group,
-      () => groupLabel,
-      () => groups,
-    );
-    bindPicker(
-      mode,
-      () => modeLabel,
-      () => [
-        { value: 'normal', label: tr('普通任务') },
-        { value: 'goal', label: tr('长期目标') },
-      ],
-    );
+    const syncGroup = (global ? bindSegments : bindPicker)(group, () => groupLabel, () => groups);
+    const syncMode = bindSegments(mode, () => modeLabel, () => [
+      { value: 'normal', label: tr('普通任务') },
+      { value: 'goal', label: tr('长期目标') },
+    ]);
     const labels: Record<string, string> = {
       standard: tr('标准模式'),
       chat: tr('聊天模式'),
@@ -288,9 +295,9 @@ export function wireTaskTools({ current, find, escape: esc, save, call }: Props)
     let currentTab = 0, original = '';
     function selectTab(index: number) {
       const split = !global && !!project;
-      // Keep both tabs under the pointer when the execution form is shorter.
-      if (split && !index) scroll.style.height = '';
-      else if (split && !currentTab) scroll.style.height = scroll.getBoundingClientRect().height + 'px';
+      // Anchor the tab strip, not the height of the longer form.
+      if (split && index && !currentTab)
+        dialog.style.setProperty('--dsh-tab-top', dialog.getBoundingClientRect().top + 'px');
       currentTab = index;
       tabs.hidden = !split || !review.hidden;
       [workspace, run].forEach((pane, i) => {
@@ -354,6 +361,8 @@ export function wireTaskTools({ current, find, escape: esc, save, call }: Props)
       group.parentElement!.hidden = temporary;
       target.parentElement!.hidden = !existing || temporary;
       group.disabled = loading;
+      if (global) syncGroup();
+      syncMode();
       field('agent').disabled = field('permission').disabled = loading;
       target.disabled = !workspaces.length;
       form.querySelector<HTMLElement>('#dsh-folder-row')!.hidden = !create;
@@ -659,36 +668,128 @@ export function wireTaskTools({ current, find, escape: esc, save, call }: Props)
     const id = show(
       session ? tr('导出完整子会话') : tr('导出整个 Antigravity 对话'),
       `
-   ${session ? `<p>${tr('包含本对话中共用此 Session ID 的全部派单和续派。')}</p><div class="tools-path" dir="ltr">${esc(session)}</div>` : `<p>${tr('包含当前 Antigravity 对话及其全部 Codex 和 DSH 派单。')}</p>`}
-   <label class="tools-check"><input type="checkbox" id="include-native">${tr('附带原生日志（按执行轮次提取）')}</label>
-   <p>${tr('日志可能包含代码、路径和密钥。文件只保存到本机，分享前请检查。')}</p>
-   <button type="button" class="primary">${tr('保存 ZIP 到下载目录')}</button>`,
+   <div class="pv-export">
+    ${session ? `<div class="tools-path" dir="ltr">${esc(session)}</div>
+      <p>${tr('包含本对话中共用此 Session ID 的全部派单和续派。')}</p>` : ''}
+    <div class="pv-includes">
+      ${session ? '' : `<div>${panelIcon('chat')}<span>${tr('当前主聊天')}</span>${panelIcon('check')}</div>`}
+      <div>${panelIcon('tasks')}<span>${tr('全部派单与续派')}<small>${session ? 'Session ID' : 'Codex · DSH'}</small></span>${panelIcon('check')}</div>
+      <label class="tools-check"><input type="checkbox" role="switch" id="include-native"><span title="${tr('按执行轮次提取')}">${tr('附带原生日志')}</span></label>
+    </div>
+    <p class="pv-note">${panelIcon('info')}${tr('即使不附带原生日志，ZIP 也可能含有代码、路径和密钥。分享前请检查。')}</p>
+   </div>
+   <div class="export-location" hidden>
+     <bdi id="export-path" dir="ltr"></bdi>
+     <button type="button" class="reset-location" title="${tr('恢复下载目录')}" aria-label="${tr('恢复下载目录')}">${panelIcon('close')}</button>
+   </div>
+   <div class="pv-export-footer">
+     <button type="button" class="pick-folder" title="${tr('选择保存目录')}" aria-describedby="export-path">
+       ${panelIcon('folder')}<span>${tr('选择保存位置')}</span>${panelIcon('right')}
+     </button>
+     <button type="button" class="primary" aria-describedby="export-path">${panelIcon('download')}${tr('保存 ZIP')}</button>
+   </div>`,
     );
-    const button = body.querySelector('button')!;
+    dialog.dataset.view = 'export';
+    const scope = {conversation_id: owner, dispatch_id, ...(session ? {expected_session_id: session} : {})};
+    const host = current().conversation_id;
+    const active = () => id === seq && dialog.open && current().conversation_id === host;
+    const button = body.querySelector<HTMLButtonElement>('.primary')!;
+    const toggle = body.querySelector<HTMLInputElement>('#include-native')!;
+    const picker = body.querySelector<HTMLButtonElement>('.pick-folder')!;
+    const reset = body.querySelector<HTMLButtonElement>('.reset-location')!;
+    const location = body.querySelector<HTMLElement>('.export-location')!;
+    const display = body.querySelector<HTMLElement>('#export-path')!;
+    let token = '';
+    function lock(busy: boolean) {
+      picker.disabled = reset.disabled = button.disabled = toggle.disabled = busy;
+    }
+    function destination(path = '', key = '') {
+      token = key;
+      location.hidden = !key;
+      display.textContent = path;
+      const label = key ? tr('更改位置') : tr('选择保存位置');
+      picker.querySelector('span')!.textContent = label;
+      picker.title = key ? label : tr('默认保存到 Downloads/Antigravity Monitor');
+      picker.setAttribute('aria-label', key ? label : label + ' · ' + picker.title);
+      message.textContent = '';
+    }
+    destination();
+    reset.onclick = () => destination();
+    picker.onclick = async () => {
+      if (!active() || picker.disabled) return;
+      lock(true);
+      const prior = message.textContent;
+      message.textContent = tr('正在选择目录…');
+      try {
+        const picked = await call('export_monitor_logs', {...scope, action: 'pick_folder', folder_token: token});
+        if (!active()) return;
+        if (picked.cancelled) {
+          message.textContent = prior;
+        } else if (typeof picked.path === 'string' && picked.path &&
+                   typeof picked.folder_token === 'string' && picked.folder_token) {
+          destination(picked.path, picked.folder_token);
+        } else {
+          throw Error(tr('无法选择目录，请重试。'));
+        }
+      } catch (e) {
+        if (active()) message.textContent = error(e);
+      } finally {
+        lock(false);
+      }
+    };
     button.onclick = async () => {
-      button.disabled = true;
+      if (!active() || button.disabled) return;
+      lock(true);
       message.textContent = tr('正在导出…');
       try {
         const data = await call('export_monitor_logs', {
-          conversation_id: owner,
-          dispatch_id,
-          ...(session ? { expected_session_id: session } : {}),
-          raw: body.querySelector('input')!.checked,
+          ...scope, raw: toggle.checked, ...(token ? {folder_token: token} : {}),
         });
-        if (id !== seq) return;
-        const path = String(data.path);
-        const missing = data.missing as string[];
-        body.innerHTML = `<p>${tr('已导出 {0} 笔派单', Number(data.count))}</p><div class="tools-path">${esc(path)}</div>
-         <button class="defaults-model-btn copy-path">${tr('复制文件路径')}</button>`;
-        message.textContent = missing?.length ? tr('缺少部分原生日志，详见压缩包内的说明。') : '';
-        body.querySelector('button')!.onclick = async (ev) => {
-          const btn = ev.currentTarget as HTMLButtonElement;
-          btn.textContent = (await copy(path)) ? tr('已复制') : tr('请手动复制');
+        if (!active()) return;
+        const path = data.path;
+        if (typeof path !== 'string' || !path) throw Error(tr('操作失败'));
+        const count = Number(data.count);
+        const absent = Array.isArray(data.missing) ? data.missing : [];
+        const hostMissing = !session && (data.host_included === false ||
+          (data.host_included == null && absent[0] === 'Antigravity'));
+        const summary = session || hostMissing ? tr('已导出 {0} 笔派单', count)
+          : count ? tr('已导出主聊天和 {0} 笔派单', count) : tr('已导出主聊天');
+        const missing = [
+          hostMissing ? tr('未找到主聊天记录，ZIP 仅包含派单记录。') : '',
+          absent.length > Number(hostMissing) ? tr('缺少部分原生日志，详见压缩包内的说明。') : '',
+        ].filter(Boolean).join(' ');
+        body.innerHTML = `<p class="pv-success" role="status">${panelIcon('check')}${summary}</p>
+          <div class="tools-path" dir="ltr">${esc(path)}</div>
+          <div class="export-actions">
+            <button type="button" class="copy-path">${panelIcon('copy')}<span>${tr('复制文件路径')}</span></button>
+            <button type="button" class="open-folder primary">${panelIcon('folder')}${tr('打开所在文件夹')}</button>
+          </div>`;
+        body.scrollTop = 0;
+        message.textContent = missing;
+        const copyButton = body.querySelector<HTMLButtonElement>('.copy-path')!;
+        copyButton.onclick = async () => {
+          copyButton.querySelector('span')!.textContent = (await copy(path)) ? tr('已复制') : tr('请手动复制');
+        };
+        const open = body.querySelector<HTMLButtonElement>('.open-folder')!;
+        open.hidden = !data.folder_token;
+        open.onclick = async () => {
+          if (!active() || open.disabled || !data.folder_token) return;
+          open.disabled = true;
+          message.textContent = missing;
+          try {
+            const result = await call('export_monitor_logs', {...scope, action: 'open_folder', folder_token: data.folder_token});
+            if (!result.opened) throw Error(tr('无法打开文件夹，请重试或复制文件路径。'));
+          } catch (e) {
+            if (active()) message.textContent = [missing, error(e)].filter(Boolean).join(' ');
+          } finally {
+            open.disabled = false;
+          }
         };
       } catch (e) {
-        if (id === seq) {
+        if (active()) {
           message.textContent = error(e);
-          button.disabled = false;
+          lock(false);
+          button.textContent = tr('重试');
         }
       }
     };
@@ -711,8 +812,12 @@ export function wireTaskTools({ current, find, escape: esc, save, call }: Props)
     if (!t || !parent) return;
     const action = b.dataset.goalAction;
     if (!action || !t.goal) return;
+    const running = t.goal.phase==='active' && t.status==='running';
+    const resumable = ['paused','blocked','interrupted'].includes(t.goal.phase) && t.can_continue && !t.dsh_external_running;
+    if (!(action==='resume' ? resumable : (action==='pause'||action==='clear') && running)) return;
     const resume = action === 'resume',
       clear = action === 'clear';
+    const extra = current().dsh_options?.rounds;
     const id = show(
       b.textContent!,
       `<p>${
@@ -721,12 +826,21 @@ export function wireTaskTools({ current, find, escape: esc, save, call }: Props)
           : resume
             ? tr('从原会话继续。若已达上限，将追加本对话设置的轮数。')
             : tr('停止自动续跑，等待本轮结束。')
-      }</p>
-     <button class="primary">${esc(b.textContent)}</button>`,
+      }${resume && t.goal.rounds>=t.goal.limit && extra ? ' '+tr('目标上限将增加 {0} 轮。',extra) : ''}</p>
+     <div class="pv-export-footer"><button type="button" data-cancel-goal>${tr('取消')}</button>
+       <button type="button" class="primary" data-confirm-goal="${action}">${esc(b.textContent)}</button></div>`,
     );
-    const confirm = body.querySelector('button')!;
+    body.querySelector<HTMLButtonElement>('[data-cancel-goal]')!.onclick=()=>dialog.close();
+    const confirm = body.querySelector<HTMLButtonElement>('[data-confirm-goal]')!;
     const child = crypto.randomUUID();
     confirm.onclick = async () => {
+      const latest = find(parent);
+      if (!latest || latest.goal?.id!==t.goal!.id || latest.goal_attempt!==t.goal_attempt ||
+          (resume ? !latest.can_continue || latest.dsh_external_running || !['paused','blocked','interrupted'].includes(latest.goal?.phase||'')
+                  : latest.status!=='running' || latest.goal?.phase!=='active')) {
+        message.textContent=language==='en'?'Task status changed. Reopen the task.':'任务状态已变化，请重新打开任务。';
+        return;
+      }
       confirm.disabled = true;
       try {
         if (resume)

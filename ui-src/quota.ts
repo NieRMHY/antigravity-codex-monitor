@@ -119,7 +119,7 @@ export function wireQuota() {
       value.textContent = stale ? tr("上次记录 {0}", formatted) : tr("剩余 {0}", formatted);
       meter.value = window.remaining_percent;
       const resetAt = window.resets_at_ms;
-      reset.textContent = resetAt == null ? tr("重置时间未知") : stale ? tr("已过重置时间 · 待刷新") : tr("距重置 {0}", countdown(resetAt - now));
+      reset.textContent = resetAt == null ? tr("重置时间未知") : stale ? tr("已到重置时间，等待刷新") : tr("距重置 {0}", countdown(resetAt - now));
       time.hidden = resetAt == null;
       if (resetAt != null) {
         time.dateTime = new Date(resetAt).toISOString();
@@ -151,7 +151,7 @@ export function wireQuota() {
     syncFormats();
     const details = [describe(lastQuota?.primary, 0, now), describe(lastQuota?.secondary, 1, now)];
     const pills = details.filter(item => item !== null);
-    const label = pills.map(item => item.label).join(' · ') || tr("额度暂无");
+    const label = pills.map(item => item.label).join(tr('，')) || tr("额度暂无");
     const pillKey = [language, label, ...pills.map(item => item.tone)].join('|');
     if (pillKey !== previousPill) {
       previousPill = pillKey;
@@ -161,7 +161,7 @@ export function wireQuota() {
         segment.textContent = label;
         return segment;
       });
-      summary.replaceChildren(segments[0] ?? label, ...(segments.length > 1 ? [' · ', segments[1]] : []));
+      summary.replaceChildren(segments[0] ?? label, ...(segments.length > 1 ? [tr('，'), segments[1]] : []));
       button.setAttribute('aria-label', tr("Codex 剩余额度：{0}", label));
     }
 

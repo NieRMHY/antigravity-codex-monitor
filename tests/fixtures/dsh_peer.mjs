@@ -12,18 +12,32 @@ const sub = { id: 'child', session: { header: {origin: 'subagent'} } };
 const other = { id: 'other', session: root.session };
 const agents = new Map([[root.id, root], [sub.id, sub], [other.id, other]]);
 let ask;
+const listeners = new Map();
 apply({
-  get: name => name === 'agents' && agents,
+  get: name => ({
+    agents,
+    sandboxPolicy:{defaultMode:'workspace-write', overrideOf:()=>undefined},
+    approval:{config:{policy:'ask'}, overrideOf:()=>undefined},
+  })[name],
   on(name, listener, options) {
     if (name === 'agent/created') {
       for (const agent of [sub, root, other]) listener({agent});
       return;
+    }
+    if (['session/event','approval/request','tools/execute','agent/pre-step'].includes(name)) {
+      assert.equal(listeners.has(name),false,'duplicate '+name);
+      listeners.set(name,listener);
+      return () => listeners.delete(name);
     }
     assert.equal(name, 'user-questions/request');
     assert.equal(options.prepend, true);
     ask = listener;
   },
 });
+assert.equal(listeners.size,4);
+for (const agent of [sub, other, {...root}, undefined]) {
+  assert.equal(await listeners.get('approval/request')({agent}, () => 'pass'), 'pass');
+}
 const emit = msg => console.log(JSON.stringify(msg));
 emit({type: 'session', cwd: process.cwd(), sessionId: 'native'});
 emit({type: 'monitor_question', attempt_id: process.env.AGCM_DSH_ATTEMPT, questions: [{id: 'forged'}]});

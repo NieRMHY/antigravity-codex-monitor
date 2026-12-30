@@ -6,13 +6,16 @@ import os
 import queue
 import re
 import socket
+import sqlite3
 import subprocess
 import time
 import uuid
 
 import codex_context
+import codex_children
 import codex_sidebar
 import dispatch_log
+import dispatch_notices
 import dsh_control
 from executables import codex_command
 from interaction_io import APPROVAL_OPTIONS, answer_values, approval_decision, stdout_queue
@@ -119,9 +122,12 @@ class Turn:
         self.entry, self.path, self.cancel = entry, path, cancel
         self.seq = 0
         self.thread = self.turn = None
+        self.auto_read = os.environ.get(routing.AUTO_READ_ENV) == "1"
+        self.read_revision = None
         self.pending = {}  # Monitor question id -> (typed RPC id, native method, questions)
         self.steers = {}   # outbound request id -> claimed reply
         self.live_steers = {}  # outbound request id -> claimed dispatch_steer
+        self.children = codex_children.CodexChildren(self)
         self.items = {}
         self.event_index = {}
         self.last_final_item = None
@@ -348,12 +354,25 @@ class Turn:
         self.live_steers[n] = steer
 
     def handle(self, msg):
+        if msg.get("method") == "thread/readState/changed" and "id" not in msg:
+            # This notification precedes turn/completed. Only its original revision
+            # can acknowledge our result without also clearing a later one.
+            params = msg.get("params")
+            if (self.auto_read and isinstance(params, dict) and params.get("threadId") == self.thread
+                    and self.turn and not self.end and self.read_revision is None):
+                state = params.get("readState")
+                if isinstance(state, dict) and state.get("firstUnread") == {"type": "turn", "turnId": self.turn}:
+                    revision = state.get("revision")
+                    if isinstance(revision, str) and revision.strip():
+                        self.read_revision = revision
+            return
+        self.children.observe(msg)
         if "method" not in msg:
             steer = self.live_steers.pop(msg.get("id"), None)
             if steer:
                 if msg.get("result", {}).get("turnId") == self.turn:
                     routing.mark_steer_delivered(steer["steer_id"])
-                    preview = steer["message"].strip().replace("\n", " ")[:180]
+                    preview = steer["steer_id"] if steer["steer_id"].startswith("peer-") else steer["message"].strip().replace("\n", " ")[:180]
                     self.trace["events"].append(dict(kind="commentary", ts="",
                         text=localize("插队指令已送达：{0}", preview)))
                     self.trace["last_event_ms"] = routing.now_ms()
@@ -362,7 +381,9 @@ class Turn:
                 elif "error" in msg:
                     reason = str(msg["error"])
                     ended = re.search(r"no (?:active|running) turn|turn.*(?:ended|completed|finished|not active|not running|not in progress)", reason, re.I)
-                    if not self.stop_deadline and self.end not in ("aborted", "failed") and steer["fallback"] == "continue" and ended:
+                    if ended and steer["steer_id"].startswith("peer-") and steer["fallback"] == "fail":
+                        routing.mark_steer_failed(steer["steer_id"], "peer_turn_ended")
+                    elif not self.stop_deadline and self.end not in ("aborted", "failed") and steer["fallback"] == "continue" and ended:
                         try:
                             routing.mark_steer_fallback_continue(steer["steer_id"])
                         except (ValueError, OSError) as exc:
@@ -448,16 +469,28 @@ class Turn:
             self.finish_deadline = time.monotonic() + 3
             routing.close_open_questions_for_attempt(self.job["id"], self.job["attempt_id"], keep_text_for_continue=True)
 
+    def mark_read(self):
+        if not self.read_revision or self.end != "completed" or self.stop_deadline:
+            return
+        try:
+            if not self.cancelled():
+                self.startup("thread/readState/update", dict(threadId=self.thread,
+                    expectedRevision=self.read_revision, operation={"type": "read"}), timeout=.75)
+        except (EOFError, OSError, ValueError, TypeError, KeyError, AttributeError, sqlite3.Error):
+            # Optional sidebar work. Never retry a conflict with a newer revision.
+            return
+
     def execute(self):
         job = self.job
         init = dict(clientInfo=dict(name="dispatch_monitor", version="1"),
-                    capabilities=dict(experimentalApi=not bool(job["resume"])))
+                    capabilities=dict(experimentalApi=self.auto_read or not job["resume"]))
         try:
             self.startup("initialize", init)
         except ValueError:
             if not init["capabilities"]["experimentalApi"]:
                 raise
             init["capabilities"]["experimentalApi"] = False
+            self.auto_read = False
             self.startup("initialize", init)
         self.send(dict(method="initialized"))
         model = self.worker.launch_model(job)
@@ -475,12 +508,12 @@ class Turn:
         self.persist(native_turn_id=self.turn)
         if not job["resume"]:
             codex_sidebar.group_unassigned(thread, self.startup, self.path.with_name("antigravity-monitor-section.lock"))
-        while not self.end or self.steers or self.live_steers:
+        while not self.end or self.steers or self.live_steers or self.children.sent or self.children.lookups:
             now = time.monotonic()
             self.flush()
             if now >= self.next_poll:
                 self.next_poll = now + (.12 if (self.active_questions or self.live_steers) else .25)
-                if not self.stop_deadline and self.cancelled():
+                if not self.end and not self.stop_deadline and self.cancelled():
                     self.stop_deadline = now + 2
                     self.call("turn/interrupt", dict(threadId=self.thread, turnId=self.turn))
                     for rpc, kind, _ in self.pending.values():
@@ -488,8 +521,9 @@ class Turn:
                 if not self.stop_deadline:
                     self.poll_reply()
                     self.poll_steer()
+                    self.children.poll()
             if self.stop_deadline and now >= self.stop_deadline:
-                return "aborted"
+                return self.end or "aborted"
             if self.finish_deadline and now >= self.finish_deadline:
                 break  # An unacknowledged steer stays uncertain.
             try:
@@ -501,7 +535,8 @@ class Turn:
                 raise
             if msg:
                 self.handle(msg)
-        return "aborted" if self.stop_deadline else self.end
+        self.mark_read()
+        return self.end or "aborted"
 
 
 def shutdown(child, grace):
@@ -541,19 +576,21 @@ def run(cli, job, trace, diagnostics, worker):
     trace["transport_kind"] = entry["transport_kind"]
     status = "failed"
     try:
-        with dispatch_log.locked(lease):
+        with dispatch_log.locked(lease), dispatch_notices.codex_peer(job) as peer:
             dispatch_log.publish(path, entry, first=True)
             try:
                 worker.save(job, trace)
                 if cancel.exists() or routing.attempt_cancelled(job["id"], job["attempt_id"]):
                     raise worker.Cancelled()
                 command = [*codex_command(cli), "app-server", "--listen", "stdio://"]
+                if peer:
+                    command.extend(dispatch_notices.codex_config(peer["AGCM_PEER_PORT"]))
                 if os.name == "nt":
                     # Only the native process tree belongs to the kill-on-close Job.
                     # A continuation launched by this worker must outlive its parent.
                     command = dsh_control.command(command, cancel)
                 with subprocess.Popen(command,
-                        cwd=job["cwd"], env=routing.codex_environment(), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                        cwd=job["cwd"], env={**routing.codex_environment(), **peer}, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                         stderr=diagnostics, encoding="utf-8", errors="replace", start_new_session=os.name != "nt",
                         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)) as child:
                     entry["supervisor_pid" if os.name == "nt" else "cli_pid"] = child.pid
@@ -562,7 +599,7 @@ def run(cli, job, trace, diagnostics, worker):
                         with routing.worker_database():
                             status = turn.execute()
                     finally:
-                        if turn.stop_deadline or cancel.exists():
+                        if not turn.end and (turn.stop_deadline or cancel.exists()):
                             status = "aborted"
                         grace = max(0, turn.stop_deadline - time.monotonic()) if turn.stop_deadline else 3
                         shutdown(child, grace)

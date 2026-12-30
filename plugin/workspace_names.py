@@ -110,9 +110,18 @@ class WorkspaceNames:
                             ORDER BY created,rowid LIMIT 1) FROM wanted""", group))
                     self.shared = len(db.execute("SELECT DISTINCT conversation FROM jobs WHERE cwd=? LIMIT 2", (str(self.root),)).fetchall()) > 1
         registry = read_json(dsh_groups.home() / "storages/workspace.json")
-        self.native = {ws.workspace_path(group["path"]): (wid, group["title"])
-                       for wid, group in registry.get("tables", {}).get("workspaces", {}).items()
-                       if isinstance(group, dict) and isinstance(group.get("path"), str) and isinstance(group.get("title"), str)}
+        self.native, self.by_session = {}, {}
+        for wid, group in dsh_groups.workspace_records(registry):
+            path = ws.workspace_path(group["path"])
+            title = group.get("title")
+            item = (wid, title if isinstance(title, str) else "")
+            # DSH 0.4 permits multiple workspaces with the same main directory.
+            # A directory alone must never rename one of them arbitrarily.
+            self.native[path] = None if path in self.native else item
+            if "defaultEnvironmentId" in group and isinstance(group.get("sessionIds"), list):
+                for sid in group["sessionIds"]:
+                    if isinstance(sid, str):
+                        self.by_session[sid] = item
 
     def resolve(self, conversation, cwd, project="", prompt=""):
         path = ws.workspace_path(cwd) if cwd else None
@@ -155,6 +164,12 @@ def apply_titles(sessions, *, sync=True):
     names = WorkspaceNames(s.get("conversation_id") for s in sessions)
     for session in sessions:
         cwd, cid = session.get("cwd"), session.get("conversation_id")
+        if session.get("executor") == "dsh":
+            workspace = names.by_session.get(session.get("session_id"))
+            if not workspace and cwd:
+                workspace = names.native.get(ws.workspace_path(cwd))
+            if workspace:
+                session["dsh_workspace"] = dict(id=workspace[0], title=workspace[1])
         turns = session.get("turns") or [{}]
         prompt = turns[0].get("prompt") or ""
         first_line = next((line.strip() for line in prompt.splitlines() if line.strip()), "")

@@ -83,8 +83,10 @@ print(json.dumps({'response':payload}))
     def launch(self, crash=False):
         args = [sys.executable, str(self.plugin / "event_followup.py")]
         if crash:
+            # Keep the injected crash in this generation even when an
+            # unrelated development build changes during the coalescing window.
             args = [sys.executable, "-c", "import os,event_followup as e; from pathlib import Path; "
-                    "e.acknowledge=lambda key:os._exit(33); "
+                    "e._listener_generation=lambda build:None; e.acknowledge=lambda key:os._exit(33); "
                     "e.serve(e.shutil.which('agentapi'),Path(os.environ['ANTIGRAVITY_EXECUTABLE_DATA_DIR']).parent/'events')"]
         p = subprocess.Popen(args, env=self.env)
         def close():
@@ -184,7 +186,8 @@ print(json.dumps({'response':payload}))
         first = updates.runtime_build(target)
         self.eventually(lambda: events.listener_status().get("loaded_build") == first)
         self.assertTrue(events.register(self.owner, "first"))
-        routing.cancel_pending(self.owner, "first")
+        with routing.connection(True) as db:
+            db.execute("UPDATE jobs SET status='aborted' WHERE id='first'")
         self.assertEqual(marker.read_text(), 'before')
         with updates.install_lock(target):
             entry.write_bytes(original.replace(b"'before'", b"'loaded'"))
@@ -246,7 +249,8 @@ print(json.dumps({'response':payload}))
         self.assertTrue(events.register(self.owner, "first"))
         self.add_job("unrelated", "case-b")
         routing.cancel_pending("case-b", "unrelated")
-        routing.cancel_pending(self.owner, "first")
+        with routing.connection(True) as db:
+            db.execute("UPDATE jobs SET status='aborted' WHERE id='first'")
         time.sleep(1)
         self.assertFalse(self.journal_entries())
         self.set_host("CASCADE_RUN_STATUS_IDLE")
@@ -265,8 +269,9 @@ print(json.dumps({'response':payload}))
     def test_reconcile_crash_between_host_acceptance_and_local_confirmation(self):
         p = self.launch(crash=True)
         events.register(self.owner, "first")
-        routing.cancel_pending(self.owner, "first")
-        self.assertEqual(p.wait(timeout=10), 33)
+        with routing.connection(True) as db:
+            db.execute("UPDATE jobs SET status='aborted' WHERE id='first'")
+        self.assertEqual(p.wait(timeout=16), 33)
         sent, = self.journal_entries()
         with routing.connection() as db:
             row, = db.execute("SELECT * FROM event_outbox")

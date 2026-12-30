@@ -1,14 +1,18 @@
 """Route one DSH request. Once sent, never replay on a different transport."""
 
 from functools import lru_cache
+import hashlib
 import hmac
 import json
 import os
 from pathlib import Path
+import queue
 import re
 import socket
+import sqlite3
 import subprocess
 import sys
+import threading
 import time
 import uuid
 
@@ -21,8 +25,8 @@ PROJECT_PROTOCOL = 7
 FLAGS = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 
-def connect(descriptor):
-    sock = socket.create_connection(("127.0.0.1", descriptor["port"]), timeout=3)
+def connect(descriptor, *, timeout=3):
+    sock = socket.create_connection(("127.0.0.1", descriptor["port"]), timeout=timeout)
     try:
         nonce = uuid.uuid4().hex
         sock.sendall((nonce + "\n").encode())
@@ -64,9 +68,11 @@ def models():
     return None
 
 
-def desktop_rows(body, timeout=None):
+def desktop_rows(body, timeout=None, *, connected=None):
     sock, key, nonce = connect(body.pop("host"))
     with sock:
+        if connected is not None:
+            connected(sock)
         raw = json.dumps(body, ensure_ascii=False).encode()
         sig = hmac.digest(key, nonce.encode() + raw, "sha256").hex()
         sock.sendall(sig.encode() + raw + b"\n")
@@ -79,14 +85,107 @@ def desktop_rows(body, timeout=None):
         raise ValueError("Desktop disconnected. Check the session before retrying.")
 
 
+class HostStream:
+    """One authenticated socket owned by a single dispatch worker, with no CLI child.
+
+    The resident host owns execution. Closing this socket only releases the client.
+    The dispatch worker still requests and verifies native cancellation by attempt.
+    """
+    def __init__(self, body, withdrawn):
+        self.body = body
+        self.withdrawn = withdrawn
+        self.lines = queue.Queue()
+        self.lock = threading.Lock()
+        self.sock = None
+        self.stopped = False
+        self.code = 1
+        self.reader = threading.Thread(target=self._read, name="monitor-dsh-stream", daemon=True)
+
+    def _connected(self, sock):
+        with self.lock:
+            if self.stopped or self.withdrawn():
+                raise OSError("Stopped before native submission.")
+            self.sock = sock
+
+    def _read(self):
+        try:
+            for row in desktop_rows(json.loads(self.body), connected=self._connected):
+                if row.get("type") == "closed":
+                    self.code = 0 if row.get("ok") else 1
+                    break
+                self.lines.put(json.dumps(row))
+        except (OSError, ValueError, KeyError, RuntimeError, TypeError, AttributeError, sqlite3.Error) as exc:
+            self.lines.put(json.dumps(dict(type="error",message=str(exc))))
+        finally:
+            self.lines.put(None)
+
+    def stop(self):
+        with self.lock:
+            self.stopped = True
+            if self.sock:
+                try:
+                    self.sock.shutdown(socket.SHUT_RDWR)
+                except OSError:
+                    pass  # Already closed by the native endpoint.
+
+    def wait(self):
+        self.reader.join()
+        return self.code
+
+    def __enter__(self):
+        self.reader.start()
+        return self
+
+    def __exit__(self, *exc):
+        self.stop()
+        self.reader.join(timeout=4)
+
+
 @lru_cache(maxsize=16)
 def supports_sdk(command, home, stamp):
+    """Share a successful capability check across the workers in a cold burst."""
+    import dispatch_log
+    import dsh_groups
     import routing
     from dispatch_worker import dsh_command
 
     env = routing.codex_environment()
+    args = dsh_command(ROOT, env)
+    folder = routing.database().parent
+    if not folder.is_dir():
+        return _check_sdk(args, env)
+    # A Windows npm shim can stay unchanged when Node or the JS entry changes.
+    files = []
+    for arg in [command, *args]:
+        path = Path(arg)
+        if path.is_absolute() and path.is_file():
+            stat = path.stat()
+            files.append((str(path.resolve()), stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns))
+    key = hashlib.sha256(json.dumps([home, stamp, files, [str(a) for a in args]]).encode()).hexdigest()
+    marker = folder / ".monitor-dsh-sdk-check"
+    lock = marker.with_suffix(".lock")
+    if lock.is_symlink() or lock.resolve() != lock or marker.is_symlink() or marker.resolve() != marker:
+        return _check_sdk(args, env)
+    with dispatch_log.locked(lock, timeout=40):
+        try:
+            info = marker.stat()
+            if (info.st_size == 64 and 0 <= time.time()-info.st_mtime < 60
+                    and (os.name == "nt" or not info.st_mode & 0o077)
+                    and marker.read_bytes() == key.encode()):
+                return True
+        except OSError:
+            pass
+        supported = _check_sdk(args, env)
+        if supported:
+            try:
+                dsh_groups.atomic_write(marker, key.encode())
+            except OSError:
+                pass  # A cache write cannot invalidate the launcher's own response.
+        return supported
+
+
+def _check_sdk(args, env):
     try:
-        args = dsh_command(ROOT, env)
         # Custom wrappers may treat all arguments other than --version as prompts.
         # Probe profiles only on native DSH launchers with a recognized version.
         info = subprocess.run(
@@ -95,7 +194,7 @@ def supports_sdk(command, home, stamp):
             env=env,
             stdin=subprocess.DEVNULL,
             capture_output=True,
-            timeout=5,
+            timeout=10,
             creationflags=FLAGS,
         )
         if info.returncode or not re.fullmatch(rb"\d+\.\d+\.\d+(?:[-+][\w.-]+)?", info.stdout.strip()):
@@ -106,13 +205,13 @@ def supports_sdk(command, home, stamp):
             env=env,
             stdin=subprocess.DEVNULL,
             capture_output=True,
-            timeout=10,
+            timeout=20,
             creationflags=FLAGS,
         )
         return (
             p.returncode == 0 and b"agent-preset-registry" in p.stdout and b"sdk-jsonrpc-server" in p.stdout
         )
-    except (OSError, ValueError, subprocess.TimeoutExpired):
+    except ValueError:
         return False
 
 
@@ -125,7 +224,7 @@ def available():
         return False
     try:
         return supports_sdk(path, str(dsh_groups.home()), Path(path).stat().st_mtime_ns)
-    except OSError:
+    except (OSError, ValueError, subprocess.TimeoutExpired):
         return False
 
 
@@ -166,9 +265,14 @@ def _checkout_switch(job, trace, cwd, saved):
     source = Path(old)
     repo = Path(job.get("workspace_source") or "")
     target = Path(job["workspace_checkout"])
+    with routing.connection() as db:
+        external = ws.checkout_path(ws.external_root(), job["conversation"], repo, db=db)
+        registered = bool(db and db.execute("SELECT 1 FROM sqlite_master WHERE name='workspace_registry'").fetchone()
+                          and ws._registered(db, target, job["conversation"], repo))
     if (not source.is_absolute() or not repo.is_absolute() or not target.is_absolute()
-            or not source.is_relative_to(repo) or repo.is_relative_to(ws.scratch_root() / "worktrees")
-            or target != ws.checkout_path(ws.scratch_root(), job["conversation"], repo)
+            or not source.is_relative_to(repo) or ws.checkout_parent(repo)
+            or (target != ws.checkout_path(ws.scratch_root(), job["conversation"], repo)
+                and not (registered and target == external))
             or cwd != target / source.relative_to(repo)
             or source.resolve(strict=True) != source or target.resolve(strict=True) != target
             or ws.git_root(source) != repo or ws.git_root(cwd) != target):
@@ -209,7 +313,13 @@ def prepare(job, trace, private, env, *, action="run"):
                 # A multi-root chat may have opted all of its folders into
                 # the same workspace. Never pick a repository arbitrarily.
                 choices = [dsh_options.project_choice(db, p) for p in projects]
-                destinations = {Path(w["path"]).resolve(): w["id"] for w in dsh_options.groups()} if projects else {}
+                destinations = {}
+                if projects:
+                    for workspace in dsh_options.groups():
+                        directory = Path(workspace["path"]).resolve()
+                        # A shared primary directory is ambiguous unless the
+                        # project preference names an explicit workspace ID.
+                        destinations[directory] = None if directory in destinations else workspace["id"]
                 targets = {c.get("target") or (destinations.get(p) if c.get("group") == "project" else None)
                            for c, p in zip(choices, projects)}
                 if len(targets) == 1 and None not in targets:
@@ -321,29 +431,36 @@ def prepare(job, trace, private, env, *, action="run"):
         prompt=job["prompt"],
         noSubagents=job.get("dsh_allow_subagents") == 0,
     )
-    if job.get("notify_turn") and action=="run":
-        if body.get("session") and body["session"] != job.get("resume"):
-            raise ValueError("DSH alert session changed")
-        if host and host.get("monitorAlerts")!=1:
-            raise ValueError("Reload the DSH bridge before using notifications.")
-        if opts.get("mode")=="goal":
-            raise ValueError("Turn alerts require a normal DSH turn.")
-        body["notifyTurn"]=True
     switch = _checkout_switch(job, trace, cwd, saved) if action == "run" else None
     if host and needs_restart(host):
         raise ValueError("Restart DSH to load the updated workspace bridge.")
     if switch:
         body["checkoutSwitch"] = switch
     if opts.get("mode") == "goal" and action == "run":
-        body["goal"] = dict(rounds=opts["rounds"], dir=str(private), resume_goal=opts.get("resume_goal"))
+        body["goal"] = dict(rounds=opts["rounds"], dir=str(private), resume_goal=opts.get("resume_goal"), ownerTicket=opts.get("owner_ticket"))
+        if host and (opts.get("owner_ticket") or {}).get("enabled") and host.get("goalReports")!=1:
+            raise ValueError("Reload the Monitor desktop bridge before using Goal reports.")
+        if host and opts.get("owner_ticket") and host.get("sessionOwnership")!=1:
+            raise ValueError("Reload the Monitor desktop bridge before transferring the goal.")
     if action=="run" and not body.get("goal"):
         import dsh_automation
         host=dsh_automation.prepare(job,body,host)
+    import dsh_subagent_models
     if host:
+        if host.get("role") == "sdk" and action == "run" and not body["noSubagents"]:
+            body["childModels"] = dsh_subagent_models.inherited("sdk-preset", env)
+        if action == "run" and job.get("attempt_id") and job.get("conversation") and job.get("id"):
+            if host.get("dispatchStop") != 1 or not host.get("instance"):
+                raise ValueError("Reload the DSH bridge for verified cancellation. No prompt submitted.")
+            body.update(owner=job["conversation"], dispatch=job["id"])
+            trace["dsh_host"] = dict(role=host.get("role","desktop"), instance=host.get("instance"),
+                                     stop=host.get("dispatchStop") == 1)
         body["host"] = host
         args = [sys._base_executable, "-I", __file__]
     else:
         args = sdk_args(env, cwd)
+        if action == "run" and not body["noSubagents"]:
+            dsh_subagent_models.apply(args, "sdk-preset", private, env)
     trace.update(transport_kind="dsh_desktop" if host and host.get('role')!='sdk' else "dsh_sdk_preset", dsh_delivery="prepared")
     return args, json.dumps(body, ensure_ascii=False).encode()
 

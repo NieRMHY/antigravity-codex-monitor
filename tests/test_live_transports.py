@@ -197,7 +197,12 @@ class LiveTransports(unittest.TestCase):
         finally:
             with routing.connection(True) as db:
                 db.execute("UPDATE jobs SET cancel_requested=1 WHERE status='running'")
-            child.wait(timeout=8)
+            try:
+                child.wait(timeout=8)
+            except subprocess.TimeoutExpired:
+                child.kill()
+                child.wait(timeout=5)
+                raise
 
     def interrupt(self, case):
         sent = False

@@ -408,7 +408,7 @@ class ContinueTests(unittest.TestCase):
           const input=form.querySelector('textarea');
           input.value='reply from standalone';
           input.dispatchEvent(new Event('input',{bubbles:true}));
-          form.querySelector('button').click();
+          form.querySelector('button[type=submit]').click();
           const child=await until(()=>document.querySelector('form[data-parent]:not([data-parent=first])'));
           document.body.dataset.result=child.dataset.parent;
         }

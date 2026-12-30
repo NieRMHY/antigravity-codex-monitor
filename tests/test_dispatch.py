@@ -10,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from mcp.types import CallToolRequestParams  # Import before mocking subprocess.Popen on Windows.
 from unittest.mock import MagicMock, patch
 
 PLUGIN = Path(__file__).resolve().parents[1] / "plugin"
@@ -481,20 +482,33 @@ class DispatchTests(unittest.TestCase):
         import runpy
         bind = runpy.run_path(str(PLUGIN / 'scripts/conversation.py'))['bind']
         hook = json.loads((PLUGIN / 'hooks.json').read_text())['monitor-conversation']['PreToolUse'][0]
-        for tool in ('open_codex_monitor', 'set_monitor_executor', 'get_dispatch_status', 'continue_monitor_dispatch'):
+        for tool in ('open_codex_monitor', 'set_monitor_executor', 'get_dispatch_status', 'continue_monitor_dispatch',
+                     'steer_monitor_dispatch', 'cancel_monitor_dispatch', 'reply_to_monitor_question',
+                     'list_codex_models', 'list_dsh_models', 'list_dsh_workspaces', 'manage_dsh_workspace'):
             direct = 'mcp_antigravity-codex-monitor_monitor_' + tool
             self.assertIsNotNone(re.search(hook['matcher'], direct))
             event = dict(conversationId='chat-a', toolCall=dict(name=direct, args={}))
             self.assertEqual(bind(event)['overwrite'], {'conversation_id': 'chat-a'})
             self.assertIsNotNone(re.search(hook['matcher'], 'call_mcp_tool'))
             for encoded in (True, False):
-                params = dict(dispatch_id='job', prompt='只读测试', conversation_id='stale')
-                args = dict(ServerName='antigravity-codex-monitor_monitor', ToolName=tool, Arguments=params)
-                if encoded:
-                    args = {key: json.dumps(value, ensure_ascii=False) for key, value in args.items()}
-                event['toolCall'] = dict(name='call_mcp_tool', args=args)
-                result = bind(event)['overwrite']['Arguments']
-                self.assertEqual(json.loads(result) if encoded else result, dict(params, conversation_id='chat-a'))
+                for owner in ('stale', 'chat-a', None):
+                    params = dict(dispatch_id='job', prompt='只读测试\n🎨', answers={'q':['a']})
+                    if owner:
+                        params['conversation_id'] = owner
+                    args = dict(ServerName='antigravity-codex-monitor_monitor', ToolName=tool, Arguments=params)
+                    if encoded:
+                        args = {key: json.dumps(value, ensure_ascii=False) for key, value in args.items()}
+                    event['toolCall'] = dict(name='call_mcp_tool', args=args)
+                    result = bind(event)
+                    self.assertEqual(result['decision'], 'allow')
+                    effective = {**args, **result.get('overwrite', {})}['Arguments']
+                    call = CallToolRequestParams(name=tool, arguments=effective)
+                    self.assertEqual(call.arguments, dict(params, conversation_id='chat-a'))
+                args['Arguments'] = json.dumps(json.dumps(params))
+                self.assertEqual(bind(event)['overwrite']['Arguments'], dict(params, conversation_id='chat-a'))
+                for invalid in (None, 'null', '[]', 1, '{', json.dumps('"{}"')):
+                    args['Arguments'] = invalid
+                    self.assertEqual(bind(event)['decision'], 'deny')
                 args['ServerName'] = 'other-monitor'
                 self.assertEqual(bind(event), {'decision': 'allow'})
 
@@ -999,6 +1013,53 @@ class DispatchTests(unittest.TestCase):
             jobs = {row[0]: row[1] for row in db.execute("select id,executor from jobs")}
         self.assertEqual(jobs, {"next-A": "dsh", "next-B": "codex", "first-new": None})
 
+    def test_continuation_models_are_scoped_to_child_and_native_turn(self):
+        home = Path(self.cwd)
+        logs = home / ".gemini/antigravity/brain/A/.system_generated/logs"
+        logs.mkdir(parents=True)
+        args = dict(dispatch_id="second", parent_dispatch_id="first", reply="more")
+        name = "continue_monitor_dispatch"
+        call = dict(name="mcp_antigravity-codex-monitor_monitor_" + name, args=args)
+        self.assertEqual(run_models._dispatch_ids(call), ("second",))
+        self.assertEqual(run_models._dispatch_ids(dict(name=name, args=dict(Arguments=json.dumps(args)))), ("second",))
+        lazy = dict(name="call_mcp_tool", args=dict(ToolName=name, ServerName="antigravity-codex-monitor_monitor",
+                                                   Arguments=json.dumps(args)))
+        self.assertEqual(run_models._dispatch_ids(lazy), ("second",))
+        self.assertEqual(run_models._dispatch_ids(dict(name=name, args=dict(args, origin="panel"))), ())
+        automatic = dict(parent_dispatch_id="first", reply="more")
+        self.assertEqual(run_models._dispatch_ids(dict(name=name, args=automatic), "A"),
+                         (run_models.continuation_id(dict(automatic, conversation_id="A"), None),))
+        (logs / "transcript_full.jsonl").write_text(json.dumps(dict(model="gemini-4-neon-xhigh",
+                                                                    tool_calls=[call])), encoding="utf8")
+        session = home / "sessions/project/session-local"
+        session.mkdir(parents=True)
+        config = dict(provider="deepseek-official", model="deepseek-flash", reasoningEffort="low")
+        records = [dict(type="turn/start", time=10), dict(type="request/header", data=dict(header=dict(config=config))),
+                   dict(type="assistant/message", data=dict(usage=dict(inputTokens=10,outputTokens=2))),
+                   dict(type="turn/start", time=21),
+                   dict(type="assistant/message", data=dict(usage=dict(inputTokens=3,outputTokens=1))),
+                   dict(type="model/selection", data=dict(config, model="deepseek-v4-pro",reasoningEffort="high")),
+                   dict(type="turn/start", time=31), dict(type="turn/start", time=41),
+                   dict(type="request/context", data=dict(model="other"))]
+        (session / "session.v4.jsonl").write_text("\n".join(map(json.dumps, records)), encoding="utf8")
+        job = dict(id="second", conversation="A", created=0, executor="dsh", started=20, updated=29, status="completed")
+        with patch.object(Path, "home", return_value=home), patch.dict(os.environ, DSH_HOME=str(home)):
+            trace = {"session_id": "session-local"}
+            result = run_models.labels(job, trace)
+            self.assertEqual((result["dispatcher_model"], result["dispatcher_effort"]), ("gemini-4-neon", "xhigh"))
+            self.assertEqual((result["model_display"], result["effort"]), ("DeepSeek-V4.1-Flash", "low"))
+            self.assertTrue(result["model_inherited"])
+            self.assertEqual(result["tokens"]["total"], 4)
+            self.assertNotIn("model", run_models.labels(job, {"session_id":"session-other"}))
+            self.assertEqual(run_models.dispatcher(dict(job, id="first")), ("", ""))
+            changed = run_models.labels(dict(job, started=30, updated=39), trace)
+            self.assertEqual((changed["model"],changed["effort"]), ("deepseek-v4-pro","high"))
+            self.assertNotIn("model_inherited", changed)
+            other = run_models.labels(dict(job, started=40,updated=49), trace)
+            self.assertEqual(other["model"], "other")
+            self.assertNotIn("effort", other)
+            self.assertNotIn("model_display", other)
+
     def test_turn_metadata_uses_dispatch_id_and_native_request_header(self):
         home = Path(self.cwd)
         logs = home / ".gemini/antigravity/brain/A/.system_generated/logs"
@@ -1143,7 +1204,11 @@ class DispatchTests(unittest.TestCase):
                             args = self.spawn.call_args.args[0]
                             self.assertEqual(args[args.index("--permission-mode") + 1],
                                              "danger-full-access" if expected == "full-access" else expected)
-                            self.assertEqual(args[args.index("--approval-policy") + 1], "never")
+                            if mode=="read-only":
+                                self.assertEqual(args[args.index("--approval-policy") + 1], "never")
+                            else:
+                                # The native preset supplies ask/never, including a user's existing override.
+                                self.assertNotIn("--approval-policy", args)
 
     def test_dsh_stored_auth_only_applies_when_enabled_for_monitor(self):
         job = dict(id="job", prompt="task", cwd=self.cwd, mode="read-only", resume="", effort="medium")
@@ -1169,11 +1234,10 @@ class DispatchTests(unittest.TestCase):
                 routing.normalize_model(invalid)
         def submit():
             return routing.prepare("A", "model", "inspect", self.cwd, codex_model="Vendor/A")
-        with self.assertRaises(routing.ModelPolicyError) as error:
-            submit()
-        self.assertEqual(error.exception.code, "model_override_locked")
+        submit()
+        self.assertEqual(routing.context_state("A")["codex_model_policy"], "allow_override")
+        self.assertIsNone(routing.context_state("A")["default_codex_model"])
         self.assertFalse(self.spawn.called)
-        routing.save_model_settings("A", policy="allow_override")
         self.assertEqual(routing.context_state("B")["codex_model_policy"], "inherit_only")
         with patch.dict(os.environ, {routing.POLICY_ENV: "inherit_only"}):
             self.assertTrue(routing.context_state("A")["model_policy_managed"])
@@ -1298,7 +1362,29 @@ class DispatchTests(unittest.TestCase):
             compact = _fit_state({"sessions": [session]}, 1500, dispatch_id="job")
             turn = compact["sessions"][0]["turns"][-1]
             self.assertEqual((turn["launch_codex_model"], turn["model"], turn["requested_codex_model"]), ("B", "C", "B"))
+            self.assertTrue(turn["prompt_revision"])
+            self.assertTrue(turn["cancel_token"])
+            self.assertEqual(turn["workspace"]["directory"], str(self.cwd))
+            self.assertLessEqual(len(json.dumps(compact, ensure_ascii=False).encode()), 1500)
             self.assertEqual(native[0]["model"], "A")
+
+    def test_tiny_focus_keeps_nonempty_delivery_and_workspace_fields(self):
+        from state_payload import _fit_state, _payload_size
+        directory = "/work/" + "长" * 100
+        turn = dict(dispatch_id="job", model="C", cancel_token="token", prompt_revision="rev",
+                    workspace=dict(directory=directory, source=directory), parent_dispatch_id="root",
+                    terminal_delivery={"state": "sent"}, dispatch_notices=[dict(state="sent")],
+                    question_replies=[], pending_questions=[], latest_question_reply=None)
+        state = {"sessions": [dict(turns=[turn])]}
+        budget = _payload_size(state) - 10
+        compact = _fit_state(state, budget, dispatch_id="job")
+        focused = compact["sessions"][0]["turns"][0]
+        self.assertLessEqual(_payload_size(compact), budget)
+        self.assertEqual(focused["terminal_delivery"]["state"], "sent")
+        self.assertEqual(focused["dispatch_notices"], [dict(state="sent")])
+        self.assertEqual(focused["parent_dispatch_id"], "root")
+        self.assertEqual(focused["workspace"], dict(directory=directory, source=directory))
+        self.assertEqual((focused["cancel_token"], focused["prompt_revision"]), ("token", "rev"))
 
     def test_codex_speed_persists_until_reset_and_can_be_overridden_per_request(self):
         self.prepare("A", "first")
@@ -1623,13 +1709,18 @@ class GitWorkspaceTests(unittest.TestCase):
             self.assertEqual((module / "tracked").read_bytes(), b"edited locally")
             self.assertEqual((module / "new").read_bytes(), b"untracked")
 
-            # Resume directly in an older worktree that has only the empty submodule placeholder.
+            # Reviews must leave even a legacy checkout's empty submodule placeholder untouched.
             legacy = checkout.parent / dispatch_workspace.digest("old\0" + os.path.normcase(str(project)))
             dispatch_workspace.create_checkout(project, legacy)
             self.assertFalse((legacy / "libs/my module/tracked").exists())
             (legacy / "tracked").write_bytes(b"legacy worker edit")
             resumed = dict(whole, conversation="old", executor="codex", resume="native", mode="read-only")
             self.assertEqual(dispatch_workspace.working_directory(resumed, resume_directory=legacy), legacy)
+            self.assertFalse((legacy / "libs/my module/tracked").exists())
+            self.assertEqual((legacy / "tracked").read_bytes(), b"legacy worker edit")
+            # A subsequent write can migrate the submodule without undoing worker edits.
+            self.assertEqual(dispatch_workspace.working_directory(
+                dict(resumed, mode="write"), resume_directory=legacy), legacy)
             self.assertEqual((legacy / "libs/my module/tracked").read_bytes(), b"edited locally")
             self.assertEqual((legacy / "tracked").read_bytes(), b"legacy worker edit")
             self.assertEqual(git(legacy, "submodule", "foreach", "--recursive", "--quiet", 'echo "$sm_path"').stdout,

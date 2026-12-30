@@ -113,8 +113,15 @@ def configure_exec_resume(cli_command, entry):
 
 def launch_spec(args, prompt):
     env = os.environ
+    peer = []
+    if env.get("AGCM_PEER_PORT") and env.get("AGCM_PEER_TOKEN") and env.get("AGCM_ATTEMPT_ID"):
+        from dispatch_notices import codex_config
+        peer = codex_config(env["AGCM_PEER_PORT"])
     if args == ["--powershell"]:
         spec = json.loads(env["AGCM_PS_SPEC"])
+        if peer:
+            spec["argv"][1:1] = peer
+            env["AGCM_PS_SPEC"] = json.dumps(spec)
         cli_command = codex_command(spec["cli"], allow_custom=True)
         if cli_command != [spec["cli"]]:
             spec["cli"] = cli_command[0]
@@ -129,6 +136,8 @@ def launch_spec(args, prompt):
         prompt = prompt[:-2] if prompt.endswith(b"\r\n") else prompt.removesuffix(b"\n")
         entry, cli_args = spec["entry"], spec["argv"]
     else:
+        if peer:
+            args[3:3] = peer
         shell, cli, *cli_args = args
         entry = {k: env["AGCM_" + k.upper()] for k in (
             "dispatch_id", "session_id", "target_root", "mode", "sandbox", "model", "effort", "codex_speed")}

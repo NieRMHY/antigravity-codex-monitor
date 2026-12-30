@@ -132,7 +132,8 @@ class ResourceLeaseTests(unittest.TestCase):
                 self.assertEqual(self.job(name)["status"], "completed")
                 self.assertEqual((directory / "result").read_text(), "done")
 
-    def test_plain_workspace_overlap_and_disjoint_siblings(self):
+    def test_auto_plain_workspace_overlap_and_disjoint_siblings(self):
+        routing.save_global_defaults(workspace_mode="auto")
         sub = self.project / "src"
         sub.mkdir()
         sibling = self.root / "Project2"
@@ -180,7 +181,9 @@ class ResourceLeaseTests(unittest.TestCase):
         self.assertFalse(plan.target.parent.exists())
         with patch.object(routing, "executable", return_value=True):
             routing.choose("room", "dsh")
-            self.denied("dsh-writer", "writer")
+            self.assertEqual(self.submit("dsh-writer")["executor"], "dsh")
+            self.assertNotEqual(self.leases("dsh-writer")[0]["resource_path"], str(plan.target))
+            self.finish("dsh-writer")
             routing.choose("room", "codex")
         self.assertFalse(plan.target.parent.exists())
         self.assertEqual(self.submit("other-repo", repo2)["status"], "running")
@@ -188,7 +191,9 @@ class ResourceLeaseTests(unittest.TestCase):
         (checkout / "result").write_bytes(b"uncommitted")
         self.submit("source-reader", mode="read-only")
         self.assertEqual(Path(self.leases("source-reader")[0]["resource_path"]), self.project)
-        self.denied("checkout-reader", "writer", path=checkout, mode="read-only")
+        self.assertEqual(self.submit("checkout-reader", checkout, "read-only")["status"], "running")
+        self.assertEqual(Path(self.leases("checkout-reader")[0]["resource_path"]), checkout)
+        self.finish("checkout-reader")
         self.finish("writer", {"workdir": str(checkout)})
         def read(job, trace, diagnostics):
             self.assertEqual((Path(job["cwd"]) / "result").read_bytes(), b"uncommitted")
@@ -245,6 +250,7 @@ class ResourceLeaseTests(unittest.TestCase):
             self.assertEqual((Path(self.job(child)["cwd"]) / "result").read_text(), module)
 
     def test_concurrent_claim_has_one_winner_and_pending_confirmation_is_clean(self):
+        routing.save_global_defaults(workspace_mode="auto")
         def compete(did):
             try:
                 return self.submit(did)["dispatch_id"]

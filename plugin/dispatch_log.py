@@ -68,7 +68,7 @@ class LockBusy(BlockingIOError):
 
 
 @contextmanager
-def locked(path, *, wait=True, timeout=10):
+def locked(path, *, wait=True, timeout=10, retry_interval=.025):
     if os.name == "nt":
         import msvcrt
     else:
@@ -88,7 +88,7 @@ def locked(path, *, wait=True, timeout=10):
                     raise
                 if not wait or time.monotonic() >= deadline:
                     raise LockBusy(exc.errno, str(exc)) from exc
-                time.sleep(.025)
+                time.sleep(retry_interval)
         yield handle
 
 

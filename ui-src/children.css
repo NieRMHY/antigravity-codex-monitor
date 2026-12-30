@@ -1,0 +1,73 @@
+/* Child activity stays outside the parent's stream, questions and composer. */
+[data-children]{min-width:0;max-width:100%;font:13px/1.5 var(--sans);color:var(--ink)}
+#branch-dock { flex:none; min-height:0; margin:0; padding:4px 12px; }
+#branch-dock [data-children] { display:flex; flex-direction:column-reverse; height:100%; }
+#branch-dock:has(.branch-pane:not([hidden])) { flex:1; }
+#chat-scroll:has(~ #branch-dock .branch-pane:not([hidden])) { display:none; }
+#branch-dock .branch-pane { flex:1; min-height:0; overflow:auto; overscroll-behavior:contain; padding-inline:3px; }
+#branch-dock .branch-tabs { flex:none; width:min(100%,320px); align-self:center; }
+.branch-open { font:12px/1.5 var(--sans); cursor:pointer; color:var(--ink-2); background:var(--surface-warm); border:none; padding:6px 12px; border-radius:10px; }
+.branch-tabs,.branch-compose>div{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+[data-children] button:where(:not(.picker-trigger,[role=option])){font:inherit;border:1px solid var(--border);border-radius:9px;padding:5px 11px;background:var(--surface);color:var(--ink);cursor:pointer}
+[data-children] button:disabled{opacity:.55;cursor:default}
+[data-children] :is(button:where(:not(.picker-trigger,[role=option])),textarea):focus-visible,.branch-split:focus-visible{outline:2px solid var(--clay);outline-offset:-2px}
+[data-children] button[aria-pressed=true]{color:var(--clay);background:var(--clay-soft);border-color:transparent}
+.branch-tabs{border-radius:12px;background:var(--surface-warm);padding:3px;gap:3px;max-width:440px}
+.branch-tabs button{flex:1;border:none;background:none;color:var(--ink-2);min-height:33px;font-weight:500}
+.branch-tabs button[aria-pressed=true]{background:var(--surface);box-shadow:var(--shadow-sm);font-weight:600;color:var(--accent-text,var(--clay))}
+.branch-tabs button[aria-pressed=false]:hover,.branch-list button[aria-pressed=false]:hover{color:var(--ink);background:var(--surface-subtle)}
+.branch-pane{margin-top:10px;overflow-wrap:anywhere}
+.branch-list{display:grid;grid-template-columns:minmax(0,1fr);align-content:start;gap:4px}
+.branch-list button[aria-pressed=true]{color:var(--accent-text,var(--clay));box-shadow:inset 3px 0 currentColor}
+.branch-list strong{font-weight:600}
+.branch-list span{display:flex;align-items:center}
+.branch-receipt:not(:empty){padding:7px 10px;background:var(--surface-subtle);border-radius:9px}
+.branch-list,.branch-history{overflow:auto;overscroll-behavior:contain;scrollbar-width:thin}
+.branch-list button{width:100%;display:grid;grid-template-columns:minmax(0,1fr) auto;gap:2px 8px;text-align:left;border:0}
+.branch-list span,.branch-list small,.branch-history small,.branch-target,.branch-receipt{color:var(--ink-2);font-size:12px}
+.branch-list small{grid-column:1/-1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.branch-split{display:grid;place-items:center;cursor:row-resize;touch-action:none;height:20px}
+.branch-split:before{content:"";width:42px;height:4px;border-radius:4px;background:var(--border)}
+.branch-split:hover:before{background:var(--ink-3)}
+.branch-target{margin:0 0 8px;user-select:text}
+.branch-history{max-height:clamp(110px,calc(100vh - 516px),min(35vh,440px));border-block:1px solid var(--border);user-select:text}
+/* The pinned heading, command and exit status can each wrap on narrow panels.
+   Raise only the scroll limit for tool histories, leaving short chats compact. */
+.branch-history:has(.branch-tool){max-height:clamp(164px,calc(100vh - 516px),min(35vh,440px))}
+.branch-history>div,.branch-group>div{padding:8px 0}
+.branch-history p{white-space:pre-wrap;margin:3px 0 0}
+.branch-turn,.branch-tool>div{display:flex;align-items:baseline;flex-wrap:wrap;gap:2px 9px;color:var(--ink-2);font-size:12px}
+.branch-group>.branch-turn{position:sticky;top:0;padding:5px 2px;background:var(--surface);border-bottom:1px solid var(--border);font-variant-numeric:tabular-nums}
+.branch-turn strong{color:var(--accent-text,var(--clay));font-size:13px}
+.branch-elapsed{margin-inline-start:auto;font-variant-numeric:tabular-nums;white-space:nowrap}
+.branch-group>.branch-tool,.branch-history>.branch-tool{padding:5px 0 5px 10px;margin-block:6px;border-inline-start:2px solid var(--border)}
+.branch-tool strong,.branch-tool code{font:12px/1.5 var(--mono);color:var(--ink)}
+.branch-tool strong{font-weight:600}
+.branch-tool code{display:block;margin-bottom:2px;white-space:pre-wrap;overflow-wrap:anywhere}
+.branch-status[data-state=running],.branch-status[data-state=interrupted]{color:var(--amber)}
+.branch-status[data-state=completed]{color:var(--sage)}
+.branch-status[data-state=failed]{color:var(--crimson);font-weight:600}
+.branch-compose{padding:8px 0;color:var(--ink-2)}
+.branch-compose textarea{display:block;width:100%;box-sizing:border-box;background:var(--surface);color:var(--ink);font:inherit;padding:8px;border:1px solid var(--border);border-radius:9px;margin-bottom:8px;resize:vertical}
+.branch-compose>div{justify-content:space-between}
+.branch-compose .branch-send{background:var(--action);border-color:transparent;color:var(--on-action);font-weight:600}
+.branch-compose :is(.branch-send,.field-picker){min-height:34px;max-width:100%;border-radius:11px}
+.branch-compose .field-picker{width:auto;padding:5px 10px;gap:12px}
+.branch-compose .branch-send:hover:enabled{filter:brightness(.93)}
+.branch-receipt{white-space:pre-line}
+.branch-error{color:var(--crimson)}
+@media (max-width:480px){
+  .branch-tabs button,.branch-compose :is(.branch-send,.field-picker){padding:6px 8px;font-size:12px}
+  .branch-split{height:26px}
+}
+@media (max-height:600px) {
+  .branch-pane{margin-top:6px}
+  .branch-split{height:16px}
+  .branch-target{margin-bottom:4px}
+  .branch-history{max-height:clamp(94px,calc(100vh - 450px),140px)}
+  .branch-history:has(.branch-tool){max-height:156px}
+  .branch-group>.branch-turn{padding-block:2px}
+  .branch-group>.branch-tool{padding-block:2px;margin-block:4px}
+  .branch-compose textarea{height:46px;min-height:42px;margin-bottom:6px}
+  .branch-compose{padding-block:6px}
+}
