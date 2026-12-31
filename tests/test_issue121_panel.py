@@ -429,7 +429,8 @@ async function run(){
     for(const position of [0,scroll.scrollHeight]){
       scroll.scrollTop=position;await wait(10);
       const rect=nav.getBoundingClientRect();
-      check(Math.abs(rect.top-top)<1&&rect.top>=scroll.getBoundingClientRect().bottom&&rect.bottom<=frame.contentWindow.innerHeight,'dock overlap '+key);
+      // Endfield UI pins #branch-dock as a slim top sub-tab strip directly above #chat-scroll
+      check(Math.abs(rect.top-top)<1&&rect.bottom<=scroll.getBoundingClientRect().top+1&&rect.top>=0,'dock overlap '+key);
     }
     child().click();
     await until(()=>q('.branch-history').textContent.includes('Child of first'),'right parent '+key);

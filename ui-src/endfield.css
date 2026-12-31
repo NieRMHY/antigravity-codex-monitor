@@ -2086,11 +2086,36 @@ dialog.pv [data-confirm-goal="clear"]::before {
   border-radius: 0 !important;
 }
 
-/* 2. Subagent Dock (#branch-dock) inside .ef-dialogue-stage */
-.ef-dialogue-stage > #branch-dock {
+/* 2. Subagent Dock (#branch-dock): 28px slim Endfield top engineering sub-tab strip directly above .ef-dialogue-stage */
+.chat-pane > #branch-dock {
   position: relative;
-  z-index: 1;
-  background: transparent;
+  z-index: 2;
+  flex: none;
+  margin: 0 !important;
+  padding: 0 12px !important;
+  border-bottom: 1px solid var(--border);
+  background: var(--surface-subtle);
+}
+[data-theme="dark"] .chat-pane > #branch-dock {
+  background: rgba(13, 17, 25, 0.34) !important;
+  border-bottom-color: rgba(126, 197, 186, 0.18) !important;
+}
+[data-theme="light"] .chat-pane > #branch-dock {
+  background: rgba(235, 232, 221, 0.42) !important;
+  border-bottom-color: rgba(42, 120, 110, 0.18) !important;
+}
+#branch-dock [data-children] {
+  display: flex !important;
+  flex-direction: column !important;
+  height: 100%;
+}
+#branch-dock:has(.branch-pane:not([hidden])) {
+  flex: 1 !important;
+  border-bottom: 0 !important;
+  padding-bottom: 8px !important;
+}
+#branch-dock:has(.branch-pane:not([hidden])) ~ .ef-dialogue-stage {
+  display: none !important;
 }
 #branch-dock .branch-tabs,
 #branch-dock .branch-tabs button,
@@ -2103,35 +2128,105 @@ dialog.pv [data-confirm-goal="clear"]::before {
   border-radius: 0 !important;
 }
 #branch-dock .branch-tabs {
-  border: 1px solid var(--border);
-  background: var(--surface-subtle);
+  flex: none;
+  align-self: flex-start !important;
+  width: auto !important;
+  max-width: 100% !important;
+  padding: 0 !important;
+  gap: 2px !important;
+  border: 0 !important;
+  background: transparent !important;
+}
+#branch-dock .branch-tabs button {
+  position: relative;
+  flex: 0 0 auto !important;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 27px !important;
+  height: 27px;
+  padding: 0 11px !important;
+  border: 0 !important;
+  background: transparent !important;
+  color: var(--ink-2);
+  font: 700 11.5px/1 var(--ef-display), var(--sans) !important;
+  font-stretch: 96%;
+  letter-spacing: 0.03em;
+  box-shadow: none !important;
+  transition: color 150ms var(--ef-ease), background 150ms var(--ef-ease);
+}
+#branch-dock .branch-tabs button::before {
+  content: '';
+  display: none;
+  width: 4px;
+  height: 4px;
+  flex: none;
+  background: var(--ef-signal);
 }
 #branch-dock .branch-tabs button[aria-pressed="true"] {
-  background: #191919;
-  color: var(--ef-signal);
-  box-shadow: none;
+  background: rgba(25, 25, 25, 0.05) !important;
+  color: var(--ink-strong) !important;
+  box-shadow: inset 0 -2px 0 #191919 !important;
+  font-weight: 800 !important;
 }
-[data-theme="dark"] #branch-dock .branch-tabs {
-  background: rgba(17, 21, 28, 0.78);
-  border-color: rgba(126, 197, 186, 0.24);
+#branch-dock .branch-tabs button[aria-pressed="true"]::before {
+  display: inline-block;
+  background: #191919;
+  box-shadow: 1.5px 1.5px 0 var(--ef-signal);
+}
+#branch-dock .branch-tabs button[aria-pressed="false"]:enabled:hover {
+  color: var(--ink) !important;
+  background: rgba(25, 25, 25, 0.04) !important;
+}
+#branch-dock .branch-tabs button:last-child:enabled[aria-pressed="false"]::before {
+  display: inline-block;
+  background: var(--dsh-accent);
+}
+#branch-dock .branch-tabs button:disabled {
+  opacity: 0.42 !important;
+  cursor: default;
+}
+[data-theme="dark"] #branch-dock .branch-tabs button {
+  color: var(--ink-3);
 }
 [data-theme="dark"] #branch-dock .branch-tabs button[aria-pressed="true"] {
+  background: rgba(255, 250, 0, 0.07) !important;
+  color: #ffffff !important;
+  box-shadow: inset 0 -2px 0 var(--ef-signal) !important;
+}
+[data-theme="dark"] #branch-dock .branch-tabs button[aria-pressed="true"]::before {
+  display: inline-block;
   background: var(--ef-signal);
-  color: #101010;
-  font-weight: 800;
+  box-shadow: none;
+}
+[data-theme="dark"] #branch-dock .branch-tabs button[aria-pressed="false"]:enabled:hover {
+  color: var(--ink) !important;
+  background: rgba(255, 255, 255, 0.04) !important;
+}
+#branch-dock .branch-pane {
+  margin-top: 6px !important;
 }
 [data-theme="dark"] #branch-dock .branch-pane {
-  background: rgba(13, 17, 24, 0.76);
+  background: rgba(13, 17, 24, 0.78);
   border: 1px solid rgba(126, 197, 186, 0.22);
   padding: 10px 12px;
 }
 [data-theme="light"] #branch-dock .branch-pane {
-  background: rgba(252, 251, 247, 0.84);
+  background: rgba(252, 251, 247, 0.86);
   border: 1px solid rgba(42, 120, 110, 0.22);
   padding: 10px 12px;
 }
 [data-theme="dark"] #branch-dock .branch-group > .branch-turn {
   background: rgba(17, 21, 28, 0.92);
+}
+@media (max-width: 480px) {
+  .chat-pane > #branch-dock {
+    padding: 0 8px !important;
+  }
+  #branch-dock .branch-tabs button {
+    padding: 0 9px !important;
+    font-size: 11px !important;
+  }
 }
 
 /* 3. DSH Approvals (#iw-approvals / #approval-content) */

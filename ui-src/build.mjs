@@ -1513,6 +1513,7 @@ ${dshLicense}
     <div id="route-notice" class="route-notice" role="status" tabindex="-1" hidden><span id="route-message"></span>
       <button type="button" data-retry class="retry-detect" hidden>重试检测</button>
     </div>
+    <div id="branch-dock"></div>
     <div class="ef-dialogue-stage">
       <div class="ef-stage-field" aria-hidden="true">
         <span class="ef-field-cover"></span>
@@ -1521,7 +1522,6 @@ ${dshLicense}
       <div id="chat-scroll" class="chat-scroll">
         <div id="chat-feed" class="chat-feed"></div>
       </div>
-      <div id="branch-dock"></div>
     </div>
     <div id="cli-footer" class="cli-footer">
       <button class="cli-badge" id="cli-badge" type="button" aria-haspopup="dialog" hidden>
