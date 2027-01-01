@@ -488,12 +488,13 @@ if len("mcp_antigravity-codex-monitor_monitor_" + QUESTION_REPLY_TOOL) > 64:
     name=QUESTION_REPLY_TOOL,
     title="提交本单回答 / Submit task answer",
     description=(
-        "Submit answers to a specific open Monitor question in the current "
+        "Submit answers to a specific open Monitor question or Codex approval (codex_approval) in the current "
         "conversation. Use steer_monitor_dispatch for a free-form message to a running turn. "
         "Reuse reply_id with the same question and answers to recover the existing receipt. Provide the displayed "
         "attempt and revision when available. For a verified Monitor delegation event on an ordinary DSH "
         "question, include delegation_nonce, attempt_id and expected_question_revision. "
-        "Escalate destructive or ambiguous decisions to the user, and never approve operations with this tool."
+        "Escalate destructive or ambiguous decisions to the user; never use this tool for DSH native approvals "
+        "(use the panel or respond_to_dsh_delegation for DSH)."
     ),
     meta={"ui": {"visibility": ["model", "app"]}},
     annotations={"readOnlyHint": False, "destructiveHint": False, "idempotentHint": False, "openWorldHint": False},
